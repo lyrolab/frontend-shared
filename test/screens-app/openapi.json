@@ -1,0 +1,35 @@
+{
+  "openapi": "3.0.0",
+  "paths": {
+    "/notes": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/Note" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Note": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["title"],
+            "properties": { "title": { "type": "string" } }
+          },
+          { "type": "object", "required": ["title"] }
+        ]
+      }
+    }
+  }
+}

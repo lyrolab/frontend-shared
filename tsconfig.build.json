@@ -5,11 +5,11 @@
     "declarationMap": true,
     "emitDeclarationOnly": false,
     "noEmit": false,
-    "outDir": "dist/auth",
-    "rootDir": "src/auth",
+    "outDir": "dist",
+    "rootDir": "src",
     "sourceMap": true
   },
-  "include": ["src/auth/**/*.ts", "src/auth/**/*.tsx"],
+  "include": ["src/auth/**/*.ts", "src/auth/**/*.tsx", "src/screens/**/*.ts"],
   "exclude": [
     "src/auth/**/*.test.ts",
     "src/auth/**/*.test.tsx",

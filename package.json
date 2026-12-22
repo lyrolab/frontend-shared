@@ -1,7 +1,7 @@
 {
   "name": "@lyrolab/frontend-shared",
   "version": "0.0.0-semantically-released",
-  "description": "Shared frontend ESLint/Oxlint/Prettier/Oxfmt/TypeScript/Playwright presets and architecture guidelines for Lyrolab web apps.",
+  "description": "Shared frontend ESLint/Oxlint/Prettier/Oxfmt/TypeScript/Playwright presets, auth runtime, screen captures and architecture guidelines for Lyrolab web apps.",
   "type": "module",
   "private": false,
   "license": "UNLICENSED",
@@ -36,6 +36,10 @@
       "types": "./src/playwright/index.d.ts",
       "import": "./src/playwright/index.js"
     },
+    "./screens": {
+      "types": "./dist/screens/index.d.ts",
+      "import": "./dist/screens/index.js"
+    },
     "./prettier": "./src/prettier/index.json",
     "./oxfmt": {
       "types": "./src/oxfmt/index.d.ts",
@@ -43,6 +47,9 @@
     },
     "./tsconfig": "./src/tsconfig/base.json",
     "./guidelines": "./GUIDELINES.md"
+  },
+  "bin": {
+    "lyro-screens": "./dist/screens/bin.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -56,18 +63,21 @@
     "test:unit": "node --test test/*.test.js",
     "test:pnpm": "node --test test/pnpm-consumer.integration.js",
     "prepare": "husky",
-    "release": "semantic-release"
+    "release": "semantic-release",
+    "test:screens": "npm run build && node --test test/screens.integration.js"
   },
   "peerDependencies": {
     "@playwright/test": "^1.41.0",
     "@tanstack/react-router": "^1.170.0",
     "axios": "^1.7.0",
     "eslint": "^9.7.0",
+    "msw": ">=2",
     "oidc-client-ts": "^3.1.0",
     "oxlint": ">=1.90.0 <2",
     "prettier": "^3.0.0",
     "react": "^18.3.0 || ^19.0.0",
-    "typescript": ">=5.6.0 <6.1.0"
+    "typescript": ">=5.6.0 <6.1.0",
+    "vite": ">=5"
   },
   "peerDependenciesMeta": {
     "@playwright/test": {
@@ -80,6 +90,9 @@
       "optional": true
     },
     "eslint": {
+      "optional": true
+    },
+    "msw": {
       "optional": true
     },
     "oidc-client-ts": {
@@ -96,11 +109,15 @@
     },
     "typescript": {
       "optional": true
+    },
+    "vite": {
+      "optional": true
     }
   },
   "dependencies": {
     "@eslint/js": "^9.39.5",
     "@tanstack/eslint-plugin-query": "^5.104.0",
+    "ajv": "^8.20.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-i18next": "^6.1.5",
     "eslint-plugin-prettier": "^5.5.6",
@@ -118,13 +135,16 @@
     "@tanstack/react-router": "^1.170.41",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.3",
+    "@types/node": "^22.20.8",
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.2",
+    "@vitejs/plugin-react": "^6.4.0",
     "axios": "^1.20.0",
     "eslint": "^9.39.5",
     "husky": "^9.1.7",
     "jsdom": "^27.0.0",
     "lint-staged": "^15.2.0",
+    "msw": "^3.0.13",
     "oidc-client-ts": "^3.5.0",
     "oxfmt": "^0.75.0",
     "oxlint": "^1.90.0",
@@ -133,6 +153,7 @@
     "react-dom": "^19.0.0",
     "semantic-release": "^24.2.0",
     "typescript": "~6.0.3",
+    "vite": "^8.4.5",
     "vitest": "^4.0.0"
   },
   "commitlint": {
