@@ -1,0 +1,33 @@
+import { picture, sectionsOf } from "@lyrolab/frontend-shared/screens"
+import { http } from "msw"
+import { server } from "../../test/server"
+
+const at = (name: string) => ({
+  path: `/lab/${name}`,
+  viewports: ["phone"] as const,
+})
+
+export default sectionsOf<"en", "phone" | "desktop">()("lab", {
+  ask: at("ask"),
+  plain: at("plain"),
+  drawer: at("drawer"),
+  carousel: {
+    ...at("carousel"),
+    open: () =>
+      server.use(
+        http.get("*/api/photos/:id", ({ params }) =>
+          picture(String(params.id)),
+        ),
+      ),
+  },
+  held: {
+    ...at("held"),
+    act: ({ hold, page }) => hold(page.getByText("Hold here")),
+  },
+  skeleton: { ...at("skeleton"), expects: "loading" },
+  toast: at("toast"),
+  moving: at("moving"),
+  moved: at("moved"),
+  restless: at("restless"),
+  scroll: at("scroll"),
+})

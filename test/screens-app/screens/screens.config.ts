@@ -11,7 +11,8 @@ export default defineScreens({
   api: { prefix: "/api", contract: "openapi.json" },
   session: () => ({ user: "Alice" }),
   globals: { greeting: "Hello" },
-  routes: () => ["/notes", "/archive"],
+  routes: () => ["/notes", "/archive", "*"],
   errorComponent: "ErrorState",
+  loadingSelector: ".skeleton",
   standIns: { "./renderApp": "screens/renderApp.ts" },
 })

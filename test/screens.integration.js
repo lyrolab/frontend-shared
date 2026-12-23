@@ -1,6 +1,13 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -121,17 +128,63 @@ test("a picture that does not show its scenario fails the run", () => {
   assert.equal(all.status, 1)
 })
 
+test("what the page does last is in its picture", () => {
+  const lab = (name) => all.shot(`lab.${name}.phone.en`)
+  for (const { id, problems } of all.report.shots)
+    if (id.startsWith("lab.") && id !== "lab.restless.phone.en")
+      assert.deepEqual(problems, [], id)
+  assert.equal(lab("moving").hash, lab("moved").hash)
+  assert.deepEqual(
+    lab("restless").problems.map(({ kind }) => kind),
+    ["still-busy"],
+  )
+  assert.match(lab("scroll").text, /Scrolled to 1500/)
+  assert.match(lab("skeleton").text, /Any moment now/)
+  assert.match(lab("toast").text, /Note saved/)
+  assert.match(lab("held").text, /Held menu/)
+})
+
+test("a page that draws lots draws the same ones each time", () => {
+  const drawn = all.report.shots
+    .filter(({ section }) => section === "lab")
+    .map(({ text }) => /Drawn (\S+)/.exec(text)?.[1])
+  assert.ok(Number(drawn[0]) > 0)
+  assert.equal(new Set(drawn).size, 1)
+})
+
+test("a dialog that scrolls has its whole picture, a closed one is not looked at", () => {
+  assert.ok(all.shot("lab.ask.phone.en").fullFile)
+  assert.equal(all.shot("lab.drawer.phone.en").fullFile, null)
+})
+
 test("coverage names the routes, sheets and components nobody shows", () => {
   const { routes, sheets, components } = all.report.coverage
   assert.deepEqual(routes.missing, ["/archive"])
-  assert.deepEqual(sheets, { total: 1, missing: [] })
+  assert.deepEqual(sheets, { total: 7, missing: ["ActionMenu", "LateModal"] })
   assert.deepEqual(components.missing, ["UnusedPanel"])
 })
 
 test("a second run is the same to the pixel, and a filter keeps only its screens", () => {
+  // An earlier run in the same folder, beside files that are not its own.
+  mkdirSync(join(out, "again"))
+  for (const file of ["renamed.png", "renamed.full.png", "mine.png"])
+    writeFileSync(join(out, "again", file), "")
+  writeFileSync(join(out, "outside.png"), "")
+  writeFileSync(
+    join(out, "again/report.json"),
+    JSON.stringify({
+      shots: [
+        { file: "renamed.png", fullFile: "renamed.full.png" },
+        { file: "../outside.png", fullFile: null },
+      ],
+      sheets: ["sheet.gone.png"],
+    }),
+  )
   const again = capture(
     "again",
     "notes",
+    "lab.toast",
+    "lab.moving",
     "--no-build",
     "--compare",
     join(out, "all"),
@@ -141,6 +194,13 @@ test("a second run is the same to the pixel, and a filter keeps only its screens
     changed: [],
     added: [],
     removed: [],
-    same: 9,
+    same: 11,
   })
+  const left = ["again/renamed.png", "again/renamed.full.png"]
+  assert.deepEqual(
+    left.filter((file) => existsSync(join(out, file))),
+    [],
+  )
+  for (const file of ["again/mine.png", "outside.png"])
+    assert.ok(existsSync(join(out, file)), file)
 })

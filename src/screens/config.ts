@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { InlineConfig } from "vite"
+import { DEFAULT_TOLERANCE, type Tolerance } from "./pixels.js"
 import type { Theme, Viewport } from "./types.js"
 
 /** The app to run: a folder of built files, or a server of its own. */
@@ -36,6 +37,10 @@ export interface ScreensOptions {
   components?: string[]
   /** The component, or components, that show an error in place of content. */
   errorComponent?: string | string[]
+  /** What else on the page means it is loading, as a CSS selector: `.MuiSkeleton-root`. */
+  loadingSelector?: string
+  /** What `--compare` takes for the browser's own noise: `{ levels: 4, pixels: 100 }` by default. */
+  tolerance?: Partial<Tolerance>
   /** Modules of the specs' helpers to replace, as written in the import. */
   standIns?: Record<string, string>
   /** Vite options the scenarios need to load. */
@@ -67,6 +72,7 @@ export const resolveConfig = (root: string, options: ScreensOptions) => ({
   ...DEFAULTS,
   routes: () => tanstackRoutes(root),
   ...options,
+  tolerance: { ...DEFAULT_TOLERANCE, ...options.tolerance },
   root,
 })
 
