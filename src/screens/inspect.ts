@@ -11,9 +11,7 @@ const LATEST_LOADER = 4500
 
 // A progress bar without a value is a spinner; one in a button belongs to the button.
 const SPINNER = '[role="progressbar"]:not([aria-valuenow]):not(button *)'
-// One in a toast shows the time the toast has left.
-const TOAST = ':is([role="status"], [role="alert"])'
-const TOAST_BAR = `${TOAST} [role="progressbar"]:not([aria-valuenow])`
+const TOAST = '[role="status"], [role="alert"]'
 
 const DIALOGS = '[role="dialog"], [role="alertdialog"], dialog[open]'
 // A menu that is always there shows its links, with nothing to open.
@@ -81,17 +79,47 @@ export const seedRandom = () => {
 
 type Shows = (element: Element) => boolean
 
-/** Tells what is on screen from what is only mounted: closed, transparent or slid away. */
+/** Tells what the page shows from what is only mounted: closed, transparent, folded or slid away. */
 export const tellShown = () => {
-  const drawn = (element: Element) => {
-    const { top, bottom, left, right } = element.getBoundingClientRect()
-    return (
-      right > Math.max(left, 0) &&
-      bottom > Math.max(top, 0) &&
-      left < innerWidth &&
-      top < innerHeight &&
-      element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+  const meet = (one: DOMRect, other: DOMRect) => {
+    const left = Math.max(one.left, other.left)
+    const top = Math.max(one.top, other.top)
+    return new DOMRect(
+      left,
+      top,
+      Math.max(0, Math.min(one.right, other.right) - left),
+      Math.max(0, Math.min(one.bottom, other.bottom) - top),
     )
+  }
+  const drawn = (element: Element) => {
+    if (
+      !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+    )
+      return false
+    let box = element.getBoundingClientRect()
+    let part: Element | null = element
+    // What the page scrolls to is on it; what is placed on the screen has nowhere else to be.
+    let height = Infinity
+    while (part && part !== document.body) {
+      if (!box.width || !box.height) return false
+      const { position } = getComputedStyle(part)
+      if (position === "fixed") {
+        height = innerHeight
+        break
+      }
+      part =
+        position === "absolute" && part instanceof HTMLElement
+          ? part.offsetParent
+          : part.parentElement
+      if (!part || part === document.body) break
+      const { overflowX, overflowY } = getComputedStyle(part)
+      const around = part.getBoundingClientRect()
+      if (/auto|scroll/.test(overflowX + overflowY)) box = around
+      else if (overflowX !== "visible") box = meet(box, around)
+    }
+    const screen = new DOMRect(0, -scrollY, innerWidth, height + scrollY)
+    const { width, height: rest } = meet(box, screen)
+    return width > 0 && rest > 0
   }
   // A dialog's own box may be empty, around a panel placed on the screen.
   const shows: Shows = (element) =>
@@ -99,27 +127,46 @@ export const tellShown = () => {
   Object.assign(window, { screensShows: shows })
 }
 
-const readPage = ({ loaders, bars }: { loaders: string; bars: string }) => {
+interface Loaders {
+  /** What always means the page is loading. */
+  loaders: string
+  spinner: string
+  toast: string
+  /** Whether a loader is what the picture is about. */
+  wanted: boolean
+}
+
+const readPage = ({ loaders, spinner, toast, wanted }: Loaders) => {
   const onScreen = (element: Element) => {
     const { top, bottom } = element.getBoundingClientRect()
     return bottom >= 0 && top <= innerHeight
   }
-  // A toast may close when its bar ends, and a screenshot ends every animation: held at its start.
-  for (const animation of document.getAnimations()) {
-    const { effect } = animation
-    if (
-      effect instanceof KeyframeEffect &&
-      effect.target?.closest(bars) &&
-      Number.isFinite(effect.getComputedTiming().endTime)
-    ) {
-      animation.playbackRate = 0
-      animation.currentTime = 0
-    }
+  // A spinner turns without end. A bar that runs out is the time a toast has left.
+  const LONG = 1000
+  const endOf = ({ effect }: Animation) =>
+    Number(effect?.getComputedTiming().endTime ?? 0)
+  const timeLeft = (bar: Element) => {
+    const ends = bar.getAnimations({ subtree: true }).map(endOf)
+    return (
+      ends.every(Number.isFinite) &&
+      (ends.some((end) => end >= LONG) || bar.closest(toast) !== null)
+    )
   }
+  const spinners = [...document.querySelectorAll(spinner)]
+  // The toast may close with its bar, and a screenshot ends every animation: held at its start.
+  for (const bar of spinners.filter(timeLeft))
+    for (const animation of bar.getAnimations({ subtree: true }))
+      if (endOf(animation) >= LONG) {
+        animation.playbackRate = 0
+        animation.currentTime = 0
+      }
   // A lazy image a carousel keeps out of sight would never load.
   for (const image of document.images)
     if (!image.complete && onScreen(image)) image.loading = "eager"
-  const loading = [...document.querySelectorAll(loaders)]
+  const loading = [
+    ...document.querySelectorAll(loaders),
+    ...spinners.filter((bar) => wanted || !timeLeft(bar)),
+  ]
   return {
     html: document.body.innerHTML.length,
     text: document.body.innerText.trim().length,
@@ -154,12 +201,11 @@ export const settle = async (
   loadingSelector?: string,
 ): Promise<Settled> => {
   const start = performance.now()
-  const spinner = expects === "loading" ? SPINNER : `${SPINNER}:not(${TOAST} *)`
   const selectors = {
-    loaders: ['[aria-busy="true"]', spinner, loadingSelector ?? []]
-      .flat()
-      .join(", "),
-    bars: TOAST_BAR,
+    loaders: ['[aria-busy="true"]', loadingSelector ?? []].flat().join(", "),
+    spinner: SPINNER,
+    toast: TOAST,
+    wanted: expects === "loading",
   }
   let before = ""
   while (performance.now() - start < GIVE_UP_AFTER) {

@@ -39,7 +39,7 @@ export interface ScreensOptions {
   errorComponent?: string | string[]
   /** What else on the page means it is loading, as a CSS selector: `.MuiSkeleton-root`. */
   loadingSelector?: string
-  /** What `--compare` takes for the browser's own noise: `{ levels: 4, pixels: 100 }` by default. */
+  /** What `--compare`, and a picture taken again, take for the browser's own noise: `{ levels: 4, pixels: 100 }` by default. */
   tolerance?: Partial<Tolerance>
   /** Modules of the specs' helpers to replace, as written in the import. */
   standIns?: Record<string, string>

@@ -26,6 +26,8 @@ export default sectionsOf<"en", "phone" | "desktop">()("lab", {
   },
   skeleton: { ...at("skeleton"), expects: "loading" },
   toast: at("toast"),
+  "toast-beside": at("toast-beside"),
+  footer: at("footer"),
   moving: at("moving"),
   moved: at("moved"),
   restless: at("restless"),

@@ -2,12 +2,15 @@ import { useEffect, useState } from "react"
 import { ActionMenu } from "../components/ActionMenu"
 import { AskDialog } from "../components/AskDialog"
 import { Carousel } from "../components/Carousel"
+import { FoldedMenu } from "../components/FoldedMenu"
+import { FooterMenu } from "../components/FooterMenu"
 import { HeldMenu } from "../components/HeldMenu"
 import { LateModal } from "../components/LateModal"
 import { LateSkeleton } from "../components/LateSkeleton"
 import { MovingBar } from "../components/MovingBar"
 import { PlainModal } from "../components/PlainModal"
 import { SideDrawer } from "../components/SideDrawer"
+import { StuckSpinner } from "../components/StuckSpinner"
 import { Toast } from "../components/Toast"
 
 /** What a library or a browser does that a capture must not trip on, one at a time. */
@@ -25,13 +28,16 @@ export const LabPage = ({ name }: { name: string }) => {
       <p>{`Scrolled to ${scrolled}`}</p>
       <ActionMenu />
       <LateModal />
+      <FoldedMenu />
       <SideDrawer open={name === "drawer"} />
       {name === "ask" && <AskDialog />}
       {name === "plain" && <PlainModal />}
       {name === "carousel" && <Carousel />}
       {name === "held" && <HeldMenu />}
       {name === "skeleton" && <LateSkeleton />}
-      {name === "toast" && <Toast />}
+      {name.startsWith("toast") && <Toast beside={name === "toast-beside"} />}
+      {name === "stuck" && <StuckSpinner />}
+      {name === "footer" && <FooterMenu />}
       {name === "moving" && <MovingBar until={600} />}
       {name === "moved" && <MovingBar until={0} />}
       {name === "restless" && <MovingBar until={Infinity} />}

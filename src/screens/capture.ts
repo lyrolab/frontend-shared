@@ -224,6 +224,8 @@ const holdOn =
     // Nobody's long press ends in a click, which would close what it opened.
     await page.evaluate(() => {
       addEventListener("touchend", (event) => event.preventDefault(), {
+        // Before the app, which may keep the event to itself.
+        capture: true,
         once: true,
         passive: false,
       })

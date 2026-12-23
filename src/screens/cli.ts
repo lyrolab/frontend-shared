@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -20,7 +20,6 @@ import {
   describeReport,
   writeReport,
   writeSheets,
-  type Report,
 } from "./report.js"
 import { serve } from "./serve.js"
 
@@ -97,24 +96,29 @@ const startApp = async ({ app, root }: ScreensConfig, reuse: boolean) => {
   return serve(started.dist, started.entry)
 }
 
-/** Takes away the pictures an earlier run lists in its report, and no other file. */
-const removePictures = (out: string) => {
-  let earlier: Partial<Report>
+/** The pictures an earlier run's report lists, none when there is no report a run wrote. */
+const picturesIn = (out: string): unknown[] => {
   try {
-    earlier = readReport(out)
+    const { shots, sheets } = readReport(out)
+    return [
+      ...sheets,
+      ...shots.flatMap(({ file, fullFile }) => [file, fullFile]),
+    ]
   } catch {
-    return
+    return []
   }
-  const { shots, sheets } = earlier
-  if (!Array.isArray(shots) || !Array.isArray(sheets)) return
-  const files = [
-    ...sheets,
-    ...shots.flatMap(({ file, fullFile }) => [file, fullFile]),
-  ]
-  for (const file of files) {
+}
+
+/** Takes away the pictures an earlier run left in the folder, and no other file. */
+const removePictures = (out: string) => {
+  for (const file of picturesIn(out)) {
     if (typeof file !== "string" || !file.endsWith(".png")) continue
     const picture = resolve(out, file)
-    if (picture.startsWith(join(out, "/"))) rmSync(picture, { force: true })
+    if (
+      picture.startsWith(join(out, "/")) &&
+      lstatSync(picture, { throwIfNoEntry: false })?.isFile()
+    )
+      rmSync(picture)
   }
 }
 

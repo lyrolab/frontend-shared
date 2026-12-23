@@ -16,7 +16,11 @@ export const HeldMenu = () => {
         onTouchStart={() => {
           timer.current = window.setTimeout(() => setOpen(true), 500)
         }}
-        onTouchEnd={() => clearTimeout(timer.current)}
+        onTouchEnd={(event) => {
+          event.stopPropagation()
+          event.nativeEvent.stopImmediatePropagation()
+          clearTimeout(timer.current)
+        }}
       >
         Hold here
       </p>

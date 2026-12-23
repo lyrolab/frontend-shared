@@ -120,6 +120,7 @@ test("a picture that does not show its scenario fails the run", () => {
   assert.deepEqual(kinds("wrong-shape"), ["wrong-mock", "crashed"])
   assert.deepEqual(kinds("crashed"), ["crashed"])
   assert.deepEqual(kinds("blank"), ["not-settled", "blank"])
+  assert.deepEqual(kinds("stuck"), ["not-settled"])
   assert.deepEqual(kinds("unmocked").toSorted(), [
     "missing-file",
     "outside-call",
@@ -140,7 +141,8 @@ test("what the page does last is in its picture", () => {
   )
   assert.match(lab("scroll").text, /Scrolled to 1500/)
   assert.match(lab("skeleton").text, /Any moment now/)
-  assert.match(lab("toast").text, /Note saved/)
+  for (const name of ["toast", "toast-beside"])
+    assert.match(lab(name).text, /Note saved/)
   assert.match(lab("held").text, /Held menu/)
 })
 
@@ -160,7 +162,10 @@ test("a dialog that scrolls has its whole picture, a closed one is not looked at
 test("coverage names the routes, sheets and components nobody shows", () => {
   const { routes, sheets, components } = all.report.coverage
   assert.deepEqual(routes.missing, ["/archive"])
-  assert.deepEqual(sheets, { total: 7, missing: ["ActionMenu", "LateModal"] })
+  assert.deepEqual(sheets, {
+    total: 9,
+    missing: ["ActionMenu", "FoldedMenu", "LateModal"],
+  })
   assert.deepEqual(components.missing, ["UnusedPanel"])
 })
 
@@ -194,7 +199,7 @@ test("a second run is the same to the pixel, and a filter keeps only its screens
     changed: [],
     added: [],
     removed: [],
-    same: 11,
+    same: 12,
   })
   const left = ["again/renamed.png", "again/renamed.full.png"]
   assert.deepEqual(

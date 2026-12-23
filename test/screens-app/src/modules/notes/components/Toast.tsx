@@ -1,13 +1,13 @@
 import { useState } from "react"
 
 /** Closes when its bar has run out, which a screenshot brings forward. */
-export const Toast = () => {
+export const Toast = ({ beside }: { beside: boolean }) => {
   const [open, setOpen] = useState(true)
   if (!open) return null
   return (
-    <div role="status">
+    <div role={beside ? undefined : "status"}>
       <style>{"@keyframes run-out { to { width: 0 } }"}</style>
-      Note saved
+      <p role={beside ? "alert" : undefined}>Note saved</p>
       <div
         role="progressbar"
         aria-label="Time left"
