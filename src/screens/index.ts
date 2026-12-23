@@ -19,6 +19,7 @@ export type {
   ActContext,
   Expected,
   Role,
+  Theme,
   Translator,
   Viewport,
 } from "./types.js"

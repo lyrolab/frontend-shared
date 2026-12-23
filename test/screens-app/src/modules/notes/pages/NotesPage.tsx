@@ -24,11 +24,15 @@ export const NotesPage = () => {
     window as unknown as { greeting: string }
   ).greeting.toUpperCase()
   const touch = matchMedia("(pointer: coarse)").matches
+  const scheme = matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light"
   return (
     <main>
       <h1>{`${sessionStorage.getItem("user") ?? "Visitor"} on ${location.host}`}</h1>
       <p>{greeting}</p>
       <p>{touch ? "Touch" : "Mouse"}</p>
+      <p>{`${scheme}, stored: ${localStorage.getItem("theme") ?? "none"}`}</p>
       <p>{new Date().toISOString()}</p>
       <Boundary>
         <Titles notes={state.notes} />

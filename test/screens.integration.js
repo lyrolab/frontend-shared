@@ -46,7 +46,9 @@ test("each state is captured without a problem", () => {
     .map(({ id, problems, file }) => [id, problems, file !== null])
   assert.deepEqual(ids, [
     ["notes.full.phone.en", [], true],
+    ["notes.full.phone.en.dark", [], true],
     ["notes.full.desktop.en", [], true],
+    ["notes.full.desktop.en.dark", [], true],
     ["notes.sheet.phone.en", [], true],
     ["notes.long.phone.en", [], true],
     ["notes.offline.phone.en", [], true],
@@ -70,6 +72,12 @@ test("the page runs as its members would see it, signed in, on the day and the d
   assert.match(all.shot("notes.sheet.phone.en").text, /Late hint/)
 })
 
+test("a theme is what the system asks for and what the app stored", () => {
+  assert.match(all.shot("notes.full.phone.en").text, /light, stored: none/)
+  assert.match(all.shot("notes.full.phone.en.dark").text, /dark, stored: dark/)
+  assert.ok(all.report.sheets.includes("sheet.notes.phone.en.dark.png"))
+})
+
 test("a scenario leaves nothing behind for the next", () => {
   for (const { id, text } of all.report.shots)
     assert.ok(!text.includes("left=behind"), id)
@@ -87,6 +95,7 @@ test("an option nobody knows stops the run", () => {
   for (const option of [
     ["--jobs", "0"],
     ["--languages", "xx"],
+    ["--themes", "sepia"],
   ]) {
     const { status } = spawnSync(process.execPath, [bin, ...option], {
       cwd: app,
@@ -132,6 +141,6 @@ test("a second run is the same to the pixel, and a filter keeps only its screens
     changed: [],
     added: [],
     removed: [],
-    same: 7,
+    same: 9,
   })
 })

@@ -65,18 +65,26 @@ const createPlanner = (
     return result
   }
 
+  const [firstTheme = "light"] = Object.keys(config.themes)
+  // The default theme goes unsaid, so an app that gains a second one keeps its screens' names.
+  const suffixOf = (theme: string) => (theme === firstTheme ? [] : [theme])
+
   const planShot = (
     section: Section,
     [name, scenario]: [string, Scenario],
     language: string,
     viewport: string,
+    theme: string,
   ): ShotPlan => {
     const identity = {
-      id: `${section.name}.${name}.${viewport}.${language}`,
+      id: [section.name, name, viewport, language, ...suffixOf(theme)].join(
+        ".",
+      ),
       section: section.name,
       scenario: name,
       language,
       viewport,
+      theme,
     }
     return {
       ...identity,
@@ -91,7 +99,7 @@ const createPlanner = (
             signedIn: scenario.signedIn ?? opened?.signedIn ?? true,
             now: scenario.now ?? config.now,
             expects: scenario.expects ?? "content",
-            storage: scenario.storage ?? {},
+            storage: { ...config.themes[theme]?.storage, ...scenario.storage },
             handlers: [...(setup.server as Served).listHandlers()],
             act: scenario.act,
           }
@@ -100,14 +108,20 @@ const createPlanner = (
   }
 
   const [first = "en"] = Object.keys(config.languages)
-  return (languages: string[] | null, viewports: string[]): ShotPlan[] =>
+  return (
+    languages: string[] | null,
+    viewports: string[],
+    themes: string[] | null,
+  ): ShotPlan[] =>
     sections.flatMap((section) =>
       Object.entries(section.scenarios).flatMap((entry) =>
         viewports
           .filter((viewport) => entry[1].viewports?.includes(viewport) ?? true)
           .flatMap((viewport) =>
-            (languages ?? entry[1].languages ?? [first]).map((language) =>
-              planShot(section, entry, language, viewport),
+            (languages ?? entry[1].languages ?? [first]).flatMap((language) =>
+              (themes ?? entry[1].themes ?? [firstTheme]).map((theme) =>
+                planShot(section, entry, language, viewport, theme),
+              ),
             ),
           ),
       ),

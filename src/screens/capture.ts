@@ -35,8 +35,12 @@ interface Options {
   translate: (language: string) => Translator
 }
 
-const shapeOf = ({ viewport, language }: Pick<Shot, "viewport" | "language">) =>
-  `${viewport} ${language}`
+const shapeOf = ({
+  viewport,
+  language,
+  theme,
+}: Pick<Shot, "viewport" | "language" | "theme">) =>
+  `${viewport} ${language} ${theme}`
 
 type Pool = Map<string, BrowserContext>
 
@@ -66,6 +70,7 @@ const openPage = async (
       deviceScaleFactor: scale,
       locale: config.languages[shot.language]?.locale,
       timezoneId: config.timeZone,
+      colorScheme: config.themes[shot.theme]?.colorScheme,
       reducedMotion: "reduce",
       serviceWorkers: "block",
     }))
@@ -236,6 +241,7 @@ const captureShot = async (
     scenario: shot.scenario,
     language: shot.language,
     viewport: shot.viewport,
+    theme: shot.theme,
   }
   try {
     await page.goto(`${origin}${shot.path}`)

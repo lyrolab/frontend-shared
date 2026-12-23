@@ -29,11 +29,14 @@ Captures the app's screens with mocked data into .screens/latest: one PNG per sc
 contact sheet per section, index.html and report.json.
 
   name…              only the screens with one of these names: a section (today), a scenario
-                     (today.full, add-menu) or a whole id (section.scenario.viewport.language)
+                     (today.full, add-menu) or a whole id (section.scenario.viewport.language,
+                     then .theme when it is not the default one)
   --out <dir>        where to write, instead of .screens/latest
   --compare <dir>    say which screens look different from the run in <dir>
   --languages en,fr  every screen in these languages, instead of the ones each scenario asks for
   --viewports phone  only these viewports
+  --themes light,dark
+                     every screen in these themes, instead of the ones each scenario asks for
   --jobs <n>         screens captured at once
   --no-build         reuse the last build of the app
   --list             print the screens and stop
@@ -51,6 +54,7 @@ const readOptions = (args: string[]) =>
       compare: { type: "string" },
       languages: { type: "string" },
       viewports: { type: "string" },
+      themes: { type: "string" },
       jobs: { type: "string" },
       build: { type: "boolean", default: true },
       list: { type: "boolean", default: false },
@@ -135,6 +139,7 @@ const capture = async (
   const jobs = jobsOf(values.jobs)
   const languages = chosen("languages", values.languages, config.languages)
   const viewports = chosen("viewports", values.viewports, config.viewports)
+  const themes = chosen("themes", values.themes, config.themes)
   const contract = config.api.contract
     ? createContract(resolve(root, config.api.contract))
     : null
@@ -149,6 +154,7 @@ const capture = async (
   const all = scenarios.planShots(
     languages,
     viewports ?? Object.keys(config.viewports),
+    themes,
   )
   const plans = all.filter(({ id }) => named(id, positionals))
   if (!app || plans.length === 0) {
@@ -168,7 +174,10 @@ const capture = async (
     out,
     translate: scenarios.translate,
   })
-  const whole = positionals.length === 0 && !languages && !viewports
+  const everyTheme =
+    !themes || Object.keys(config.themes).every((name) => themes.includes(name))
+  const whole =
+    positionals.length === 0 && !languages && !viewports && everyTheme
   const report = {
     shots,
     coverage: whole ? coverageOf(config, shots) : null,

@@ -11,6 +11,12 @@ export interface Viewport {
   scale?: number
 }
 
+/** A look the app offers: what the system asks for, and what the app stores to choose it. */
+export interface Theme {
+  colorScheme: "light" | "dark"
+  storage?: Record<string, string>
+}
+
 export type Expected = "content" | "loading" | "error"
 
 export type Role =
@@ -49,6 +55,7 @@ export interface Shot {
   scenario: string
   language: string
   viewport: string
+  theme: string
   path: string
   signedIn: boolean
   now: string
@@ -60,7 +67,7 @@ export interface Shot {
 
 export type ShotPlan = Pick<
   Shot,
-  "id" | "section" | "scenario" | "language" | "viewport"
+  "id" | "section" | "scenario" | "language" | "viewport" | "theme"
 > & { prepare: () => Promise<Shot> }
 
 export type ProblemKind =
@@ -101,6 +108,7 @@ export interface Result {
   scenario: string
   language: string
   viewport: string
+  theme: string
   path: string
   /** What the viewport shows. */
   file: string | null

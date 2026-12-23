@@ -5,6 +5,7 @@ import type { ActContext, Expected, Translator } from "./types.js"
 export interface Scenario<
   Language extends string = string,
   ViewportName extends string = string,
+  ThemeName extends string = string,
 > {
   /**
    * Serves the scenario's data, before the page opens. It may call the specs' own helpers,
@@ -27,23 +28,30 @@ export interface Scenario<
   languages?: readonly Language[]
   /** Every one unless the state exists on some only. */
   viewports?: readonly ViewportName[]
+  /** The default theme only, unless the screen is worth checking in others. */
+  themes?: readonly ThemeName[]
 }
 
 export interface Section<
   Language extends string = string,
   ViewportName extends string = string,
+  ThemeName extends string = string,
 > {
   name: string
-  scenarios: Record<string, Scenario<Language, ViewportName>>
+  scenarios: Record<string, Scenario<Language, ViewportName, ThemeName>>
 }
 
-/** Declares a section for the app's own languages and viewports, so both are checked. */
+/** Declares a section for the app's own languages, viewports and themes, so all are checked. */
 export const sectionsOf =
-  <Language extends string, ViewportName extends string>() =>
+  <
+    Language extends string,
+    ViewportName extends string,
+    ThemeName extends string = string,
+  >() =>
   (
     name: string,
-    scenarios: Record<string, Scenario<Language, ViewportName>>,
-  ): Section<Language, ViewportName> => ({ name, scenarios })
+    scenarios: Record<string, Scenario<Language, ViewportName, ThemeName>>,
+  ): Section<Language, ViewportName, ThemeName> => ({ name, scenarios })
 
 /** What the specs' `setupServer()` returns, as far as scenarios need it. */
 export interface MockServer {
