@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { InlineConfig } from "vite"
-import type { Viewport } from "./types.js"
+import type { Theme, Viewport } from "./types.js"
 
 /** The app to run: a folder of built files, or a server of its own. */
 export type App =
@@ -16,6 +16,8 @@ export interface ScreensOptions {
   /** Each language's browser locale. The first one is the default. */
   languages: Record<string, { locale: string }>
   viewports?: Record<string, Viewport>
+  /** The app's themes, `light` alone by default. The first one is the default. */
+  themes?: Record<string, Theme>
   api: {
     /** The path the app calls its API under. */
     prefix: string
@@ -49,6 +51,7 @@ const DEFAULTS = {
     phone: { width: 390, height: 844, touch: true, scale: 2 },
     desktop: { width: 1440, height: 900 },
   } as Record<string, Viewport>,
+  themes: { light: { colorScheme: "light" } } as Record<string, Theme>,
   components: [
     "src/modules/*/pages/**/*.tsx",
     "src/modules/*/components/**/*.tsx",

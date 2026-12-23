@@ -51,14 +51,16 @@ const chunk = <T>(items: T[], size: number) =>
 /** One picture per section and viewport with its screens side by side. */
 export const writeSheets = async (
   browser: Browser,
-  { viewports }: ScreensConfig,
+  { viewports, themes }: ScreensConfig,
   results: Result[],
   out: string,
 ) => {
   const taken = results.filter(({ file }) => file)
   const groups = new Map<string, Result[]>()
+  const [firstTheme] = Object.keys(themes)
   for (const shot of taken) {
-    const name = `${shot.section}.${shot.viewport}.${shot.language}`
+    const theme = shot.theme === firstTheme ? "" : `.${shot.theme}`
+    const name = `${shot.section}.${shot.viewport}.${shot.language}${theme}`
     groups.set(name, [...(groups.get(name) ?? []), shot])
   }
   const files: string[] = []

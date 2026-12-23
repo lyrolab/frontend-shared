@@ -302,6 +302,7 @@ pnpm screens                                  # every screen, into .screens/late
 pnpm screens settings today.full              # a section, one scenario, or a whole id
 pnpm screens --out /tmp/b --compare /tmp/a    # and which ones look different
 pnpm screens --languages en,fr --viewports phone
+pnpm screens --themes light,dark              # every screen in both themes
 pnpm screens --help
 ```
 
@@ -317,6 +318,7 @@ export default defineScreens({
   now: "2026-10-30T09:00:00.000Z", // the day the specs' fixtures are from
   timeZone: "Europe/Paris",
   languages: { en: { locale: "en-US" }, fr: { locale: "fr-FR" } },
+  themes: { light: { colorScheme: "light" }, dark: { colorScheme: "dark" } },
   api: { prefix: "/api", contract: "../backend/openapi.json" },
   // What signs someone in, in sessionStorage; `sessionStore: "local"` for an app that reads localStorage.
   session: oidcSession({
@@ -368,6 +370,7 @@ export default sectionsOf<"en" | "fr", "phone" | "desktop">()("today", {
 - `open` serves the scenario's data and may call the specs' helpers. `vitest` and `msw/node` are stood in for, so helpers load outside a test run. When helpers also render the app, map that module in `standIns` to one that calls `openInstead({ path })`: the helper then says which page it opens and stops there.
 - `act` brings the loaded page to its state. Name controls with `t`, so a scenario works in every language and breaks when a label goes away. `tap` presses the control with that name; `hold(locator)` is a long press, and `touch` says whether the viewport has one.
 - `translator` returns whatever the app names its labels with: the example is i18next, an app with typed messages looks its key up in them. Leave it out when no scenario calls `t`.
+- `themes` says what the system asks for in each theme (`colorScheme`), and what an app with its own switch keeps in `storage` (local storage) to choose it. The first is the default: a scenario is captured in it alone unless it names others, and its name stays out of the picture's: `today.full.phone.en` and `today.full.phone.en.dark`.
 - `globals` in the config is what the app reads from `window` as it starts, such as a runtime configuration. The scenarios' own modules see it too.
 - `vite` in the config carries the plugins or defines the scenarios need to load.
 - The app is built once as a single file, in Vite's `screens` mode. In `vite.config.ts`, turn off code splitting by route and the service worker for that mode. Turn off the React Compiler there too: the pictures are the same and the build is many times faster.
