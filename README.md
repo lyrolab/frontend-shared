@@ -286,6 +286,103 @@ adding to it. Defaults (`CI` set / unset):
 
 See the E2E section of [`GUIDELINES.md`](./GUIDELINES.md#72-end-to-end-e2e) for the conventions.
 
+### Screens (`lyro-screens`)
+
+Captures every screen of an app with mocked data, in one command: the real build, in Chromium, its API answered by the MSW handlers the specs already have. It needs no backend, database or identity provider. Agents and designers use it to see the whole app at once, for a UI review, a hill climb or a before/after.
+
+It needs `@playwright/test`, `msw` and `vite` 8 in the app, and Node 22.18 or later. An app that renders on the server needs a client-only build for it: see `app` below.
+
+```jsonc
+// package.json
+"scripts": { "screens": "lyro-screens" }
+```
+
+```bash
+pnpm screens                                  # every screen, into .screens/latest (gitignore .screens)
+pnpm screens settings today.full              # a section, one scenario, or a whole id
+pnpm screens --out /tmp/b --compare /tmp/a    # and which ones look different
+pnpm screens --languages en,fr --viewports phone
+pnpm screens --help
+```
+
+Each run writes one PNG per screen (and `.full.png` when a page or sheet is taller than the viewport), contact sheets with a section's screens side by side, `index.html` and `report.json`.
+
+Three kinds of files describe an app, in `screens/`:
+
+```ts
+// screens/screens.config.ts
+import { defineScreens, oidcSession } from "@lyrolab/frontend-shared/screens"
+
+export default defineScreens({
+  now: "2026-10-30T09:00:00.000Z", // the day the specs' fixtures are from
+  timeZone: "Europe/Paris",
+  languages: { en: { locale: "en-US" }, fr: { locale: "fr-FR" } },
+  api: { prefix: "/api", contract: "../backend/openapi.json" },
+  // What signs someone in, in sessionStorage; `sessionStore: "local"` for an app that reads localStorage.
+  session: oidcSession({
+    authority: "http://keycloak.test/realms/app",
+    clientId: "app-frontend",
+  }),
+  errorComponent: "ErrorState", // or a list
+  standIns: { "./renderApp": "screens/renderApp.ts" },
+})
+```
+
+```ts
+// screens/setup.ts: the specs' own MSW server, and the app's translations
+import { defineSetup } from "@lyrolab/frontend-shared/screens"
+import { createI18n } from "@/lib/i18n"
+import { server } from "../test/server"
+
+export default defineSetup({
+  server,
+  translator: (language) => {
+    const i18n = createI18n(language)
+    return (key, values) => {
+      if (!i18n.exists(key)) throw new Error(`No label ${key} in ${language}`)
+      return String(i18n.t(key, values))
+    }
+  },
+})
+```
+
+```ts
+// screens/scenarios/today.ts: one section, one contact sheet
+import { sectionsOf } from "@lyrolab/frontend-shared/screens"
+
+export default sectionsOf<"en" | "fr", "phone" | "desktop">()("today", {
+  full: {
+    path: "/today",
+    open: () => serveToday(BUSY_DAY),
+    languages: ["en", "fr"],
+  },
+  "add-menu": { path: "/today", act: ({ tap, t }) => tap(t("today:add")) },
+  loading: {
+    path: "/today",
+    expects: "loading",
+    open: () => serveToday(NEVER),
+  },
+})
+```
+
+- `open` serves the scenario's data and may call the specs' helpers. `vitest` and `msw/node` are stood in for, so helpers load outside a test run. When helpers also render the app, map that module in `standIns` to one that calls `openInstead({ path })`: the helper then says which page it opens and stops there.
+- `act` brings the loaded page to its state. Name controls with `t`, so a scenario works in every language and breaks when a label goes away. `tap` presses the control with that name; `hold(locator)` is a long press, and `touch` says whether the viewport has one.
+- `translator` returns whatever the app names its labels with: the example is i18next, an app with typed messages looks its key up in them. Leave it out when no scenario calls `t`.
+- `globals` in the config is what the app reads from `window` as it starts, such as a runtime configuration. The scenarios' own modules see it too.
+- `vite` in the config carries the plugins or defines the scenarios need to load.
+- The app is built once as a single file, in Vite's `screens` mode. In `vite.config.ts`, turn off code splitting by route and the service worker for that mode. Turn off the React Compiler there too: the pictures are the same and the build is many times faster.
+- `app` replaces that build: return `{ dist, entry }` for a folder of built files, or `{ origin, close }` for a server. Calls a server makes while it renders are out of the mocks' reach, so give a TanStack Start app its SPA mode.
+
+A run fails when a picture cannot be used: the page is blank, still loading, crashed, shows an error nobody asked for, calls an endpoint without a mock, or its scenario could not reach its state. Other findings are worth a look and never fail it: a mock that does not match the OpenAPI document, a page that scrolls sideways, a missing file, a call to another host (always blocked), an error a boundary caught. Neither does coverage, which lists the routes, sheets and components no scenario shows: it says which scenario to write next.
+
+Good to know when writing scenarios:
+
+- The browser's clock stands still at `now`, so a picture is the same from one run to the next. Timers up to 4.5 s run before the picture; longer ones, such as a toast's, do not.
+- `--compare` ignores differences too small to see (a colour rounded otherwise), nothing else.
+- A WebSocket opens and stays silent.
+- Handlers answer in one Node process, several screens at a time. A handler that keeps state in its module shares it with the screens captured beside it; one that keeps it in the function that made it does not. `server.use` inside `act` has no effect.
+- Coverage and `errorComponent` read React's component names. An `app` of your own keeps them (`keepNames`).
+
 ### Prettier (`prettier.config.mjs`)
 
 ```js

@@ -157,13 +157,16 @@ before(() => {
         [presetName]: `file:./${tarball}`,
         "@tanstack/react-router": "^1.170.0",
         "@types/react": "^19.0.0",
+        "@playwright/test": "^1.64.1",
         axios: "^1.7.0",
         eslint: "^9.0.0",
         oxlint: "^1.90.0",
+        msw: "^3.0.0",
         "oidc-client-ts": "3.1.0",
         prettier: "^3.0.0",
         react: "^19.0.0",
         typescript: "~6.0.0",
+        vite: "^8.0.0",
       },
     }),
   )
@@ -226,6 +229,11 @@ test("auth subpath loads in a Quest-compatible React 19 consumer", () => {
      }))`,
   ])
   assert.match(output.toString(), /\/realms\/example\/account\//)
+})
+
+test("the screens command runs from its own bin", () => {
+  const output = run(join(dir, "node_modules/.bin/lyro-screens"), ["--help"])
+  assert.match(output.toString(), /lyro-screens \[name/)
 })
 
 test("default options lint without i18n or storybook rules", () => {
