@@ -47,6 +47,7 @@ export default sectionsOf<"en", "phone" | "desktop">()("mistakes", {
         await fetch("https://example.com/track").catch(() => {})
       }),
   },
+  stuck: { path: "/lab/stuck", viewports: ["phone"] },
   "wrong-shape": {
     path: "/notes",
     viewports: ["phone"],

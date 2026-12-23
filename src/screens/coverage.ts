@@ -1,10 +1,25 @@
 import { globSync } from "node:fs"
 import { basename } from "node:path"
 import type { ScreensConfig } from "./config.js"
+import { OVERLAY } from "./inspect.js"
 import type { Result } from "./types.js"
 
-const routePattern = (route: string) =>
-  new RegExp(`^${route.replace(/\$[^/]+/g, "[^/]+")}/?$`)
+/** `/files/*`, or `/files/$` as TanStack Router writes it: a route for every path under one. */
+const CATCH_ALL = /\/?(\*|\$)$/
+
+const routePattern = (route: string) => {
+  const path = route
+    .replace(CATCH_ALL, "")
+    .replace(/[.*+?^()|[\]\\]/g, "\\$&")
+    .replace(/\$[^/]+/g, "[^/]+")
+  return new RegExp(`^${path}${CATCH_ALL.test(route) ? "(/.*)?" : "/?"}$`)
+}
+
+/** The most precise first: a static route, then one with parameters, then a catch-all. */
+const byPrecision = (a: string, b: string) =>
+  Number(CATCH_ALL.test(a)) - Number(CATCH_ALL.test(b)) ||
+  (CATCH_ALL.test(a) ? b.split("/").length - a.split("/").length : 0) ||
+  a.split("$").length - b.split("$").length
 
 export type Coverage = {
   routes: { total: number; missing: string[] }
@@ -19,9 +34,7 @@ export const coverageOf = (
 ): Coverage => {
   const all = routes()
   // A static route such as /orders/new also fits /orders/$orderId; the most precise one wins.
-  const precise = all.toSorted(
-    (a, b) => a.split("$").length - b.split("$").length,
-  )
+  const precise = all.toSorted(byPrecision)
   const reached = new Set(
     results.map(({ path }) =>
       precise.find((route) => routePattern(route).test(path)),
@@ -37,9 +50,8 @@ export const coverageOf = (
         .filter((name) => /^[A-Z]/.test(name)),
     ),
   ].toSorted()
-  const isSheet = (name: string) => /(Sheet|Dialog)$/.test(name)
-  const sheets = names.filter(isSheet)
-  const others = names.filter((name) => !isSheet(name))
+  const sheets = names.filter((name) => OVERLAY.test(name))
+  const others = names.filter((name) => !OVERLAY.test(name))
   return {
     routes: {
       total: all.length,

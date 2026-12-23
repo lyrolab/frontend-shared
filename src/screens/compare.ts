@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { samePicture } from "./pixels.js"
+import { samePicture, type Tolerance } from "./pixels.js"
 import type { Report } from "./report.js"
 import type { Result } from "./types.js"
 
@@ -18,6 +18,7 @@ const samePictures = (
   earlier: Pick<Result, "file" | "fullFile">,
   result: Result,
   folders: { earlier: string; now: string },
+  tolerance: Tolerance,
 ) =>
   (["file", "fullFile"] as const).every((name) => {
     const before = earlier[name]
@@ -26,6 +27,7 @@ const samePictures = (
     return samePicture(
       readFileSync(join(folders.earlier, before)),
       readFileSync(join(folders.now, after)),
+      tolerance,
     )
   })
 
@@ -35,6 +37,7 @@ export const compareWith = (
   results: Result[],
   whole: boolean,
   folders: { earlier: string; now: string },
+  tolerance: Tolerance,
 ): Changes => {
   const before = new Map(report.shots.map((shot) => [shot.id, shot]))
   const added = results.filter(({ id }) => !before.has(id))
@@ -43,7 +46,8 @@ export const compareWith = (
     if (!earlier) return false
     if (result.hash === null || earlier.hash === null) return true
     return (
-      earlier.hash !== result.hash && !samePictures(earlier, result, folders)
+      earlier.hash !== result.hash &&
+      !samePictures(earlier, result, folders, tolerance)
     )
   })
   const kept = new Set(results.map(({ id }) => id))

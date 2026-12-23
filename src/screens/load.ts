@@ -4,6 +4,7 @@ import { join, relative } from "node:path"
 import { createServer } from "vite"
 import type { ScreensConfig } from "./config.js"
 import { takeOpened } from "./opened.js"
+import { standInWindow } from "./stand-ins/window.js"
 import type { MockServer, Scenario, ScreensSetup, Section } from "./scenario.js"
 import type { Shot, ShotPlan } from "./types.js"
 
@@ -142,11 +143,7 @@ export const loadScenarios = async (config: ScreensConfig) => {
   }
   // An app's i18n names the document after its language, and its modules may read
   // their configuration or the address from `window` as they load.
-  const document = { documentElement: {}, title: "" }
-  Object.assign(globalThis, {
-    document,
-    window: { ...config.globals, document, location: new URL(config.origin) },
-  })
+  Object.assign(globalThis, standInWindow(config))
   const vite = await createServer({
     ...config.vite,
     root,

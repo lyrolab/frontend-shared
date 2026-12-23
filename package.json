@@ -64,7 +64,7 @@
     "test:pnpm": "node --test test/pnpm-consumer.integration.js",
     "prepare": "husky",
     "release": "semantic-release",
-    "test:screens": "npm run build && node --test test/screens.integration.js test/screens-pixels.integration.js"
+    "test:screens": "npm run build && node --test \"test/screens*.integration.js\""
   },
   "peerDependencies": {
     "@playwright/test": "^1.41.0",

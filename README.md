@@ -306,7 +306,7 @@ pnpm screens --themes light,dark              # every screen in both themes
 pnpm screens --help
 ```
 
-Each run writes one PNG per screen (and `.full.png` when a page or sheet is taller than the viewport), contact sheets with a section's screens side by side, `index.html` and `report.json`.
+Each run writes one PNG per screen (and `.full.png` when a page or sheet is taller than the viewport), contact sheets with a section's screens side by side, `index.html` and `report.json`. In a folder given with `--out`, it first removes the pictures the `report.json` of an earlier run lists there, and no other file.
 
 Three kinds of files describe an app, in `screens/`:
 
@@ -326,6 +326,7 @@ export default defineScreens({
     clientId: "app-frontend",
   }),
   errorComponent: "ErrorState", // or a list
+  loadingSelector: ".MuiSkeleton-root", // what else than `aria-busy` means "loading"
   standIns: { "./renderApp": "screens/renderApp.ts" },
 })
 ```
@@ -372,16 +373,22 @@ export default sectionsOf<"en" | "fr", "phone" | "desktop">()("today", {
 - `translator` returns whatever the app names its labels with: the example is i18next, an app with typed messages looks its key up in them. Leave it out when no scenario calls `t`.
 - `themes` says what the system asks for in each theme (`colorScheme`), and what an app with its own switch keeps in `storage` (local storage) to choose it. The first is the default: a scenario is captured in it alone unless it names others, and its name stays out of the picture's: `today.full.phone.en` and `today.full.phone.en.dark`.
 - `globals` in the config is what the app reads from `window` as it starts, such as a runtime configuration. The scenarios' own modules see it too.
+- `loadingSelector` in the config is a CSS selector for the app's loaders that say nothing of it to a screen reader. `aria-busy="true"` and a `progressbar` without a value always count, unless its animation comes to an end, or it sits still in a `status` or an `alert`: it is then the time a toast has left. Name it here if it is a loader in your app.
+- `tolerance` in the config says what `--compare`, and a picture taken again, take for the browser's own noise, `{ levels: 4, pixels: 100 }` by default. A colour may be `levels` apart (out of 255) anywhere, as a blurred layer is from one run to the next. Up to `pixels` pixels of a picture may be blended otherwise along an edge. A stroke that comes or goes, or a line in another colour, is always a change. `{ levels: 0, pixels: 0 }` accepts nothing.
+- As they load, the scenarios' modules see a `document` and a `window` that take styles and listeners and hold nothing. A helper that needs more can have it: import a module that sets `globalThis.document`, from jsdom for instance, first in `setup.ts`.
 - `vite` in the config carries the plugins or defines the scenarios need to load.
 - The app is built once as a single file, in Vite's `screens` mode. In `vite.config.ts`, turn off code splitting by route and the service worker for that mode. Turn off the React Compiler there too: the pictures are the same and the build is many times faster.
 - `app` replaces that build: return `{ dist, entry }` for a folder of built files, or `{ origin, close }` for a server. Calls a server makes while it renders are out of the mocks' reach, so give a TanStack Start app its SPA mode.
 
-A run fails when a picture cannot be used: the page is blank, still loading, crashed, shows an error nobody asked for, calls an endpoint without a mock, or its scenario could not reach its state. Other findings are worth a look and never fail it: a mock that does not match the OpenAPI document, a page that scrolls sideways, a missing file, a call to another host (always blocked), an error a boundary caught. Neither does coverage, which lists the routes, sheets and components no scenario shows: it says which scenario to write next.
+A run fails when a picture cannot be used: the page is blank, still loading, crashed, shows an error nobody asked for, calls an endpoint without a mock, or its scenario could not reach its state. Other findings are worth a look and never fail it: a mock that does not match the OpenAPI document, a page that scrolls sideways, a missing file, a call to another host (always blocked), an error a boundary caught. Neither does coverage, which lists the routes, sheets and components no scenario shows: it says which scenario to write next. A sheet is a component named `…Sheet`, `…Dialog`, `…Modal`, `…Drawer`, `…Menu` or `…Popover`. It counts once it is open: a dialog, an `alertdialog`, a `<dialog open>`, a menu, a popover, what a portal shows, or the links of a `<nav>` that is always there. Mounted closed, it does not.
 
 Good to know when writing scenarios:
 
 - The browser's clock stands still at `now`, so a picture is the same from one run to the next. Timers up to 4.5 s run before the picture; longer ones, such as a toast's, do not.
-- `--compare` ignores differences too small to see (a colour rounded otherwise), nothing else.
+- A picture is taken again until two in a row are the same, five times at most: `still-busy` says that they never were.
+- `Math.random` gives the same numbers on every page, a scroll started from script arrives at once, and the images of a carousel load even out of sight.
+- A toast whose bar ends it stays in the picture, its bar full.
+- `hold` ends without a click, as a long press does.
 - A WebSocket opens and stays silent.
 - Handlers answer in one Node process, several screens at a time. A handler that keeps state in its module shares it with the screens captured beside it; one that keeps it in the function that made it does not. `server.use` inside `act` has no effect.
 - Coverage and `errorComponent` read React's component names. An `app` of your own keeps them (`keepNames`).

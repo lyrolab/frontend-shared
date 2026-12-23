@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -65,9 +65,18 @@ const readOptions = (args: string[]) =>
 const readConfig = async (root: string) => {
   const file = join(root, "screens/screens.config.ts")
   if (!existsSync(file)) throw new Error(`No ${file}`)
-  const { default: options } = (await import(pathToFileURL(file).href)) as {
-    default?: ScreensOptions
-  }
+  // Node reads TypeScript in a package without a "type" all the same, and says so on every run.
+  const { emitWarning } = process
+  process.emitWarning = ((warning: string, ...rest: unknown[]) => {
+    const [options] = rest as [{ code?: string } | undefined]
+    if (options?.code !== "MODULE_TYPELESS_PACKAGE_JSON")
+      Reflect.apply(emitWarning, process, [warning, ...rest])
+  }) as typeof emitWarning
+  const { default: options } = (await import(pathToFileURL(file).href).finally(
+    () => {
+      process.emitWarning = emitWarning
+    },
+  )) as { default?: ScreensOptions }
   if (!options) throw new Error(`${file} has no default export`)
   return resolveConfig(root, options)
 }
@@ -85,6 +94,32 @@ const startApp = async ({ app, root }: ScreensConfig, reuse: boolean) => {
   if (!app && !(reuse && existsSync(join(started.dist, "index.html"))))
     await buildApp(root, started.dist)
   return serve(started.dist, started.entry)
+}
+
+/** The pictures an earlier run's report lists, none when there is no report a run wrote. */
+const picturesIn = (out: string): unknown[] => {
+  try {
+    const { shots, sheets } = readReport(out)
+    return [
+      ...sheets,
+      ...shots.flatMap(({ file, fullFile }) => [file, fullFile]),
+    ]
+  } catch {
+    return []
+  }
+}
+
+/** Takes away the pictures an earlier run left in the folder, and no other file. */
+const removePictures = (out: string) => {
+  for (const file of picturesIn(out)) {
+    if (typeof file !== "string" || !file.endsWith(".png")) continue
+    const picture = resolve(out, file)
+    if (
+      picture.startsWith(join(out, "/")) &&
+      lstatSync(picture, { throwIfNoEntry: false })?.isFile()
+    )
+      rmSync(picture)
+  }
 }
 
 const jobsOf = (asked: string | undefined) => {
@@ -162,7 +197,8 @@ const capture = async (
     return plans.length > 0 && scenarios.unreadable.length === 0
   }
 
-  if (!values.out) rmSync(out, { recursive: true, force: true })
+  if (values.out) removePictures(out)
+  else rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
   const origin = "origin" in app ? app.origin : config.origin
   const browser = await launchBrowser(origin, app.address)
@@ -183,10 +219,13 @@ const capture = async (
     coverage: whole ? coverageOf(config, shots) : null,
     changes:
       earlier && earlierFolder
-        ? compareWith(earlier, shots, whole, {
-            earlier: earlierFolder,
-            now: out,
-          })
+        ? compareWith(
+            earlier,
+            shots,
+            whole,
+            { earlier: earlierFolder, now: out },
+            config.tolerance,
+          )
         : null,
     sheets: await writeSheets(browser, config, shots, out),
   }

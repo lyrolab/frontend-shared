@@ -13,9 +13,12 @@ import {
   hiddenHeight,
   readComponents,
   scrollsSideways,
+  seedRandom,
   settle,
+  tellShown,
 } from "./inspect.js"
 import { mockApi, type Traffic } from "./mockApi.js"
+import { samePicture } from "./pixels.js"
 import type {
   ActContext,
   Problem,
@@ -26,6 +29,8 @@ import type {
 } from "./types.js"
 
 const TALLEST = 8000
+const TAKES_AT_MOST = 5
+const BETWEEN_TAKES = 60
 
 interface Options {
   config: ScreensConfig
@@ -83,7 +88,8 @@ const openPage = async (
   })
   await browserSession.detach()
   await page.clock.setFixedTime(new Date(shot.now))
-  await page.addInitScript(countTimers)
+  for (const script of [countTimers, seedRandom, tellShown])
+    await page.addInitScript(script)
   const signedIn = (shot.signedIn && config.session?.(shot.now)) || {}
   const inLocal = config.sessionStore === "local"
   await page.addInitScript(
@@ -106,35 +112,45 @@ const openPage = async (
   return { context, page }
 }
 
-const takePictures = async (
+/**
+ * Takes the picture again until two in a row are the same: the page's HTML does not say what a
+ * style, an observer or an image still does. The last one is kept when they never are.
+ */
+const takeSteady = async (
   page: Page,
-  out: string,
-  { id, expects }: Shot,
-  traffic: Traffic,
+  path: string,
+  { tolerance }: ScreensConfig,
 ) => {
-  const file = `${id}.png`
-  const image = await page.screenshot({
-    path: join(out, file),
-    animations: "disabled",
-  })
-  const hash = createHash("sha256").update(image)
+  const take = () => page.screenshot({ path, animations: "disabled" })
+  let image = await take()
+  for (let takes = 1; takes < TAKES_AT_MOST; takes++) {
+    const before = image
+    image = await take()
+    if (samePicture(before, image, tolerance)) return { image, steady: true }
+    await page.waitForTimeout(BETWEEN_TAKES)
+  }
+  return { image, steady: false }
+}
+
+/** The whole page or sheet, when the viewport does not show all of it. */
+const takeWhole = async (
+  page: Page,
+  path: string,
+  { expects }: Shot,
+  traffic: Traffic,
+  config: ScreensConfig,
+) => {
   const hidden = await hiddenHeight(page)
   const viewport = page.viewportSize()
-  if (hidden < 8 || !viewport) return { file, fullFile: null, hash }
+  if (hidden < 8 || !viewport) return null
   await page.setViewportSize({
     ...viewport,
     height: Math.min(TALLEST, viewport.height + hidden),
   })
-  await settle(page, traffic, expects)
-  const fullFile = `${id}.full.png`
-  hash.update(
-    await page.screenshot({
-      path: join(out, fullFile),
-      animations: "disabled",
-    }),
-  )
+  await settle(page, traffic, expects, config.loadingSelector)
+  const taken = await takeSteady(page, path, config)
   await page.setViewportSize(viewport)
-  return { file, fullFile, hash }
+  return taken
 }
 
 const problemsOf = async (
@@ -205,6 +221,15 @@ const holdOn =
       touchPoints: [point],
     })
     await page.waitForTimeout(HOLD_MS)
+    // Nobody's long press ends in a click, which would close what it opened.
+    await page.evaluate(() => {
+      addEventListener("touchend", (event) => event.preventDefault(), {
+        // Before the app, which may keep the event to itself.
+        capture: true,
+        once: true,
+        passive: false,
+      })
+    })
     await finger.send("Input.dispatchTouchEvent", {
       type: "touchEnd",
       touchPoints: [],
@@ -221,6 +246,7 @@ const captureShot = async (
   options: Options,
 ): Promise<Omit<Result, "ms">> => {
   const { config, origin, contract, out, translate } = options
+  const { loadingSelector } = config
   const touch = config.viewports[shot.viewport]?.touch ?? false
   const { context, page } = await openPage(browser, pool, shot, options)
   const found: Problem[] = []
@@ -246,7 +272,7 @@ const captureShot = async (
   try {
     await page.goto(`${origin}${shot.path}`)
     if (shot.act) {
-      await settle(page, traffic, "content")
+      await settle(page, traffic, "content", loadingSelector)
       page.setDefaultTimeout(8000)
       await shot
         .act({
@@ -265,7 +291,7 @@ const captureShot = async (
           found.push({ kind: "scenario-failed", detail: messageOf(error) }),
         )
     }
-    const settled = await settle(page, traffic, shot.expects)
+    const settled = await settle(page, traffic, shot.expects, loadingSelector)
     if (settled === "never")
       found.push({
         kind: "not-settled",
@@ -273,6 +299,9 @@ const captureShot = async (
       })
     if (settled === "still-busy")
       found.push({ kind: "still-busy", detail: "timers never stop" })
+    const file = `${shot.id}.png`
+    const { image, steady } = await takeSteady(page, join(out, file), config)
+    // Read once a screenshot has ended what was still opening or closing.
     const { mounted, dialogs } = await readComponents(page)
     const text = await page.evaluate(() => document.body.innerText.trim())
     found.push(
@@ -284,17 +313,26 @@ const captureShot = async (
       )),
     )
     const path = new URL(page.url()).pathname
-    const { file, fullFile, hash } = await takePictures(
+    const fullFile = `${shot.id}.full.png`
+    const whole = await takeWhole(
       page,
-      out,
+      join(out, fullFile),
       shot,
       traffic,
+      config,
     )
+    if (!steady || whole?.steady === false)
+      found.push({
+        kind: "still-busy",
+        detail: `the picture still changed after ${TAKES_AT_MOST} takes`,
+      })
+    const hash = createHash("sha256").update(image)
+    if (whole) hash.update(whole.image)
     return {
       ...base,
       path,
       file,
-      fullFile,
+      fullFile: whole && fullFile,
       hash: hash.digest("hex"),
       problems: [...problems.values(), ...found],
       text,
@@ -335,9 +373,13 @@ const captureOne = async (
 /** A browser that finds the app at `origin`, wherever it is served. */
 export const launchBrowser = (origin: string, address: string | null) =>
   chromium.launch({
-    args: address
-      ? [`--host-resolver-rules=MAP ${new URL(origin).host} ${address}`]
-      : [],
+    args: [
+      // A scroll the app starts from script would still be moving in the picture.
+      "--disable-smooth-scrolling",
+      ...(address
+        ? [`--host-resolver-rules=MAP ${new URL(origin).host} ${address}`]
+        : []),
+    ],
   })
 
 /** Captures every shot, `jobs` at a time, in the order they were planned. */
