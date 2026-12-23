@@ -46,6 +46,8 @@ export const mockApi = async (
       return route.abort()
     },
   )
+  // A socket opens and stays silent. One that is refused makes the app retry without end.
+  await page.routeWebSocket(/^wss?:/, () => {})
   await page.route(`${origin}${prefix}/**`, async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname.slice(prefix.length)

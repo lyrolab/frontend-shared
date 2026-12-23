@@ -22,16 +22,18 @@ export interface ScreensOptions {
     /** The OpenAPI document its mocks must match. */
     contract?: string
   }
-  /** The session storage that signs someone in at `now`; see `oidcSession`. */
+  /** The storage that signs someone in at `now`; see `oidcSession`. */
   session?: (now: string) => Record<string, string>
+  /** Where the app keeps that session: the tab's session storage by default. */
+  sessionStore?: "session" | "local"
   /** What the app reads from `window` as it starts, such as its runtime configuration. */
   globals?: Record<string, unknown>
   /** The app's routes, `$param` style, for coverage. TanStack Router's generated tree by default. */
   routes?: () => string[]
   /** The component files coverage looks for. */
   components?: string[]
-  /** The component that shows an error in place of content. */
-  errorComponent?: string
+  /** The component, or components, that show an error in place of content. */
+  errorComponent?: string | string[]
   /** Modules of the specs' helpers to replace, as written in the import. */
   standIns?: Record<string, string>
   /** Vite options the scenarios need to load. */

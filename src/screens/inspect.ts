@@ -60,7 +60,11 @@ const readPage = () => {
   return {
     html: document.body.innerHTML.length,
     text: document.body.innerText.trim().length,
-    busy: document.querySelector('[aria-busy="true"]') !== null,
+    // A progress bar without a value is a spinner; one in a button belongs to the button.
+    busy:
+      document.querySelector(
+        '[aria-busy="true"], [role="progressbar"]:not([aria-valuenow]):not(button *)',
+      ) !== null,
     images: [...document.images].every(
       (image) =>
         image.complete || (image.loading === "lazy" && !onScreen(image)),

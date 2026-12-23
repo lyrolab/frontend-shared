@@ -140,19 +140,11 @@ const capture = async (
     : null
   const earlier = earlierFolder ? readReport(earlierFolder) : null
 
-  const starting = values.list
-    ? null
-    : startApp(config, !values.build).then((app) => {
-        cleanup.add(() => app.close())
-        return app
-      })
-  const loading = loadScenarios(config).then((scenarios) => {
-    cleanup.add(() => scenarios.close())
-    return scenarios
-  })
-  // Both end before a failure of one closes what the other started.
-  await Promise.allSettled([loading, starting])
-  const [scenarios, app] = await Promise.all([loading, starting])
+  // One after the other: a build keeps this process busy for longer than Vite lets a module load.
+  const scenarios = await loadScenarios(config)
+  cleanup.add(() => scenarios.close())
+  const app = values.list ? null : await startApp(config, !values.build)
+  if (app) cleanup.add(() => app.close())
   for (const reason of scenarios.unreadable) say(`✗ ${reason}`)
   const all = scenarios.planShots(
     languages,
@@ -180,7 +172,13 @@ const capture = async (
   const report = {
     shots,
     coverage: whole ? coverageOf(config, shots) : null,
-    changes: earlier ? compareWith(earlier, shots, whole) : null,
+    changes:
+      earlier && earlierFolder
+        ? compareWith(earlier, shots, whole, {
+            earlier: earlierFolder,
+            now: out,
+          })
+        : null,
     sheets: await writeSheets(browser, config, shots, out),
   }
   writeReport(out, report)

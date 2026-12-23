@@ -126,8 +126,13 @@ export const loadScenarios = async (config: ScreensConfig) => {
       ]),
     ),
   }
-  // An app's i18n names the document after its language.
-  Object.assign(globalThis, { document: { documentElement: {}, title: "" } })
+  // An app's i18n names the document after its language, and its modules may read
+  // their configuration or the address from `window` as they load.
+  const document = { documentElement: {}, title: "" }
+  Object.assign(globalThis, {
+    document,
+    window: { ...config.globals, document, location: new URL(config.origin) },
+  })
   const vite = await createServer({
     ...config.vite,
     root,

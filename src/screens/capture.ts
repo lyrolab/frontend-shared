@@ -79,6 +79,8 @@ const openPage = async (
   await browserSession.detach()
   await page.clock.setFixedTime(new Date(shot.now))
   await page.addInitScript(countTimers)
+  const signedIn = (shot.signedIn && config.session?.(shot.now)) || {}
+  const inLocal = config.sessionStore === "local"
   await page.addInitScript(
     ({ session, local, globals }) => {
       if (location.origin === "null") return
@@ -91,8 +93,8 @@ const openPage = async (
         localStorage.setItem(name, value)
     },
     {
-      session: (shot.signedIn && config.session?.(shot.now)) || {},
-      local: shot.storage,
+      session: inLocal ? {} : signedIn,
+      local: { ...(inLocal ? signedIn : {}), ...shot.storage },
       globals: config.globals ?? {},
     },
   )
@@ -134,17 +136,18 @@ const problemsOf = async (
   page: Page,
   shot: Shot,
   { mounted, text }: { mounted: string[]; text: string },
-  errorComponent: string | undefined,
+  errorComponent: string | string[] = [],
 ) => {
   const problems: Problem[] = []
-  const showsError =
-    errorComponent !== undefined && mounted.includes(errorComponent)
+  const errors = [errorComponent].flat()
+  const shown = errors.filter((name) => mounted.includes(name))
+  const showsError = shown.length > 0
   if (showsError && shot.expects !== "error")
     problems.push({
       kind: "unexpected-error",
-      detail: `shows ${errorComponent}; set expects: "error" if it is the point`,
+      detail: `shows ${shown.join(", ")}; set expects: "error" if it is the point`,
     })
-  if (errorComponent && !showsError && shot.expects === "error")
+  if (errors.length > 0 && !showsError && shot.expects === "error")
     problems.push({ kind: "missing-state", detail: "shows no error" })
   if (mounted.length === 0)
     problems.push({
@@ -242,7 +245,7 @@ const captureShot = async (
       await shot
         .act({
           page,
-          t: translate(shot.language),
+          t: (key, values) => translate(shot.language)(key, values),
           tap: tapOn(page),
           hold: holdOn(page, touch, shot.now),
           touch,
