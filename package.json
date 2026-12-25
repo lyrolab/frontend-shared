@@ -53,9 +53,9 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "lint": "eslint .",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "lint": "oxlint",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:unit && npm run test:auth",
@@ -162,6 +162,6 @@
     ]
   },
   "lint-staged": {
-    "*.{js,mjs,json,md}": "prettier --write"
+    "*.{js,mjs,ts,tsx,json,md}": "oxfmt --no-error-on-unmatched-pattern"
   }
 }
