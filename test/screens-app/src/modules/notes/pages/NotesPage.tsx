@@ -9,6 +9,7 @@ type State = { notes?: { title: string }[]; failed?: boolean }
 export const NotesPage = () => {
   const [state, setState] = useState<State>({})
   const [open, setOpen] = useState(false)
+  const [openedAt] = useState(() => new Date().toISOString())
   useEffect(() => {
     fetch("/api/notes")
       .then((response) =>
@@ -33,7 +34,7 @@ export const NotesPage = () => {
       <p>{greeting}</p>
       <p>{touch ? "Touch" : "Mouse"}</p>
       <p>{`${scheme}, stored: ${localStorage.getItem("theme") ?? "none"}`}</p>
-      <p>{new Date().toISOString()}</p>
+      <p>{openedAt}</p>
       <Boundary>
         <Titles notes={state.notes} />
       </Boundary>
