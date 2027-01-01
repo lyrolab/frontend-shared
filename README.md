@@ -131,6 +131,129 @@ References: [Keycloak AIA documentation](https://www.keycloak.org/docs/latest/se
 [Keycloak 26.5 error-status handling](https://github.com/keycloak/keycloak/blob/26.5.0/services/src/main/java/org/keycloak/services/managers/AuthenticationManager.java),
 and [oidc-client-ts custom state](https://authts.github.io/oidc-client-ts/#custom-state-in-user-object).
 
+### Dev sign-in (`@lyrolab/frontend-shared/dev-login`)
+
+Signs in with a real session and without the form, in the Vite dev server alone. A person opens `/dev-login`, or `/dev-login?as=member` to sign in at once. A script calls `signInAs(page, "member")`.
+
+An app adds three lines. It needs Vite 7 or later:
+
+```ts
+// vite.config.ts
+import { devLogin } from "@lyrolab/frontend-shared/dev-login"
+// plugins: [devLogin(), ...]
+```
+
+```ts
+// e2e/session.ts, beside or above the front end
+export default {
+  authority: "http://localhost:8080/realms/app",
+  clientId: "app-frontend",
+}
+```
+
+That is all for an app on `oidc-client-ts` with session storage. `authority` is written as the app gives it to its OIDC client, and that client must allow password grants ("Direct access grants" in Keycloak). `member` is created in the local Keycloak when it does not exist, as `member@example.test` with the password `local-password`.
+
+```ts
+import { newMember, signInAs } from "@lyrolab/frontend-shared/dev-login"
+
+await signInAs(page, "member") // the dev server is the page's `baseURL`, or `{ devServer }`
+await page.goto("/")
+
+// The built front end has no plugin: the session comes from the dev server and opens there.
+await signInAs(page, "member", { at: "http://built.localhost:4173" })
+
+// An account nobody else uses.
+const partner = await newMember({ devServer: "http://localhost:5173" })
+await signInAs(page, partner)
+await partner.release()
+```
+
+In a Playwright test, `newMember` is a fixture that releases its accounts when the test ends:
+
+```ts
+import {
+  expect,
+  signInAs,
+  test,
+} from "@lyrolab/frontend-shared/dev-login/journeys"
+
+test("two people share a list", async ({ page, newMember }) => {
+  await signInAs(page, await newMember())
+})
+```
+
+Each call gives a new session, placed before the app's first page loads. `signInAs` leaves the page empty, at the app's address.
+
+#### `e2e/session.ts`
+
+It exports a site, a list of sites, or a function of `{ env, origin }` that returns them: `env` holds the variables of the dev server and of its `.env` files, `origin` its address. `defineSession` adds the types. The file is read again when it changes.
+
+```ts
+import { defineSession } from "@lyrolab/frontend-shared/dev-login"
+
+export default defineSession(({ env, origin }) => [
+  {
+    authority: `${env.VITE_KEYCLOAK_URL}/realms/app`,
+    clientId: "app-frontend",
+    accounts: { member: {}, admin: {} },
+    prepare: async ({ name, id, headers, keycloak }) => {
+      if (name === "admin")
+        await keycloak("PUT", `/users/${id}/groups/${env.ADMIN_GROUP_ID}`)
+      await fetch(`${origin}/api/onboarding`, {
+        method: "POST",
+        headers: await headers(),
+      })
+    },
+  },
+  {
+    // http://portal.<the dev server's address>
+    subdomain: "portal",
+    authority: `${env.VITE_KEYCLOAK_URL}/realms/customers`,
+    clientId: "portal",
+    storage: "local",
+    storagePrefix: "portal.oidc.",
+    accounts: { customer: {} },
+  },
+])
+```
+
+| Option                     | Default                | Purpose                                                                                                                                                                              |
+| -------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `authority`                | required               | The identity server. Accounts are created only in a Keycloak on this machine; elsewhere they must exist.                                                                             |
+| `accounts`                 | `{ member: {} }`       | Name to `{ username, email, password }`, each with a default. A name belongs to one site.                                                                                            |
+| `subdomain`                | none                   | The site's subdomain of the dev server's address.                                                                                                                                    |
+| `home`                     | `/`                    | The page `/dev-login` opens once signed in.                                                                                                                                          |
+| `prepare(account)`         | none                   | Puts the account's data in the app. Runs before a named account's first session since the dev server started, and for each `newMember`, so it must accept to run twice.              |
+| `cleanUp(account)`         | none                   | Removes what `prepare` made for an account of `newMember`.                                                                                                                           |
+| `pool`                     | none                   | Accounts `newMember` borrows instead of creating one: a list, lent one at a time by this dev server, or `{ borrow, giveBack }` of the project's own. A test waits until one is free. |
+| `loanMinutes`              | `10`                   | When an account of `newMember` is taken back from a script that never released it.                                                                                                   |
+| `keycloakAdmin`            | `admin` / `admin`      | Keycloak's administrator.                                                                                                                                                            |
+| `session`                  | `"oidc"`               | `"cookie"` for an app whose server keeps the session: see below.                                                                                                                     |
+| `clientId`, `scope`        | `openid profile email` | The app's OIDC client and the scope it asks.                                                                                                                                         |
+| `storage`, `storagePrefix` | `"session"`, `"oidc."` | Where the app's `WebStorageStateStore` keeps the session, and its `prefix`.                                                                                                          |
+| `alsoStore`                | none                   | Other entries the app expects in that storage.                                                                                                                                       |
+
+`prepare` and `cleanUp` get the account with its `id` in the local Keycloak, `origin`, `headers()`, which signs in and returns what makes a request to the API theirs, and `keycloak(method, path, body)`, which calls the realm's admin API. `like` is the named account that `newMember({ like: "admin" })` asked to resemble. A seed command can create the same accounts with `keycloakAdmin(authority).ensureUser({ username, password })`, which returns the id.
+
+For a session in a cookie, the plugin follows the app's own sign-in over HTTP, fills in the identity server's form and hands the browser the cookies the app's server set, `__Host-` ones included:
+
+```ts
+export default defineSession({
+  session: "cookie",
+  signInPath: "/auth/sign-in",
+  authority: "http://localhost:8080/realms/app",
+})
+```
+
+It reads the form from the page's HTML, so the identity server must not draw it with a script. Chromium takes secure cookies on `http://*.localhost`; WebKit does not.
+
+#### What protects it
+
+- It exists in `vite dev` only. A build and `vite preview` contain no trace of it, nor of `e2e/session.ts`.
+- It answers only requests from this machine, addressed exactly to the dev server's own address and sent from that address. Another site, another local port and a foreign name that points to this machine get a 403. So does a link clicked on another site: type or paste the address instead.
+- That address is the one `worker up` gives, or else the one Vite prints. `devLogin({ origin })` names it when something else stands in front of the dev server.
+- Its answers are never cached, and it logs no token and no password. A Playwright trace holds the session it used, as it holds every request.
+
 ### ESLint (`eslint.config.mjs`)
 
 ```js

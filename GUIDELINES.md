@@ -189,6 +189,9 @@ The **only** place React Query and the API client are touched.
   mocked backend.
 - **Sign in once per account.** A `setup` project signs each account in through the real login
   form and saves its `storageState`; spec projects depend on `setup` and reuse that state.
+- **On a dev server, sign in with one line.** An app with the `devLogin` plugin gives each test its
+  own session through `signInAs(page, "member")`, or its own account through `newMember()`, from
+  `@lyrolab/frontend-shared/dev-login`. Only the sign-in flow itself fills in the form.
 - **One account per parallel worker.** Pick the account from `testInfo.parallelIndex`, so workers
   never share data. `workers` never exceeds the size of the account pool.
 - **Isolated or read-only state.** A flow asserts and screenshots only state it created itself, or

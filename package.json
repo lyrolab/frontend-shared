@@ -1,7 +1,7 @@
 {
   "name": "@lyrolab/frontend-shared",
   "version": "0.0.0-semantically-released",
-  "description": "Shared frontend ESLint/Oxlint/Prettier/Oxfmt/TypeScript/Playwright presets, auth runtime, screen captures and architecture guidelines for Lyrolab web apps.",
+  "description": "Shared frontend ESLint/Oxlint/Prettier/Oxfmt/TypeScript/Playwright presets, auth runtime, dev sign-in, screen captures and architecture guidelines for Lyrolab web apps.",
   "type": "module",
   "private": false,
   "license": "UNLICENSED",
@@ -23,6 +23,14 @@
     "./auth": {
       "types": "./dist/auth/index.d.ts",
       "import": "./dist/auth/index.js"
+    },
+    "./dev-login": {
+      "types": "./dist/dev-login/index.d.ts",
+      "import": "./dist/dev-login/index.js"
+    },
+    "./dev-login/journeys": {
+      "types": "./dist/dev-login/journeys.d.ts",
+      "import": "./dist/dev-login/journeys.js"
     },
     "./eslint": {
       "types": "./src/eslint/index.d.ts",
@@ -64,7 +72,8 @@
     "test:pnpm": "node --test test/pnpm-consumer.integration.js",
     "prepare": "husky",
     "release": "semantic-release",
-    "test:screens": "npm run build && node --test \"test/screens*.integration.js\""
+    "test:screens": "npm run build && node --test \"test/screens*.integration.js\"",
+    "test:dev-login": "npm run build && node --test test/dev-login.integration.js"
   },
   "peerDependencies": {
     "@playwright/test": "^1.41.0",

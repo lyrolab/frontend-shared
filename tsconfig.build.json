@@ -9,10 +9,16 @@
     "rootDir": "src",
     "sourceMap": true
   },
-  "include": ["src/auth/**/*.ts", "src/auth/**/*.tsx", "src/screens/**/*.ts"],
+  "include": [
+    "src/auth/**/*.ts",
+    "src/auth/**/*.tsx",
+    "src/dev-login/**/*.ts",
+    "src/screens/**/*.ts"
+  ],
   "exclude": [
     "src/auth/**/*.test.ts",
     "src/auth/**/*.test.tsx",
-    "src/auth/test-setup.ts"
+    "src/auth/test-setup.ts",
+    "src/dev-login/**/*.test.ts"
   ]
 }
