@@ -261,7 +261,7 @@ It reads the form from the page's HTML, so the identity server must not draw it 
 - A link on another site, such as a web chat, opens the page with its buttons. It signs nobody in, even with `?as=member`: the person presses a button there. Nor does a page the browser loads ahead. An address the person types or pastes does sign in at once, even one of another site that redirects to `/dev-login?as=member`.
 - That address is the one `worker up` gives when it is a local one, or else the one Vite prints. `devLogin({ origin })` names any other.
 - Every program on this machine counts as this machine, those in containers included. So does whatever stands in front of the dev server: it must not be reachable from another one. A request that comes from another machine by its `X-Forwarded-For` gets a 403.
-- Its answers are never cached, and it logs no token and no password. A Playwright trace holds the session it used, as it holds every request.
+- Its answers are never cached, and it logs no token and no password. When a function of `e2e/session.ts` throws, only its name and the account are given, in the log and to the caller: its error can quote a token, as those of Playwright's requests do. Catch it there to read it. A Playwright trace holds the session it used, as it holds every request.
 
 These rules cover the plugin's own address, not the session once the browser has it. Tokens in storage belong to one address, port included, but **browsers share cookies between all ports of a host name**: with an app at `http://localhost:5173`, every other server on `localhost` receives its session cookie, and can replace it. Open an app that keeps its session in a cookie at a local name of its own, such as `http://my-app.localhost:5173`.
 

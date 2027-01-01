@@ -1,4 +1,4 @@
-import { messageOf } from "./http.js"
+import { runHook } from "./hook.js"
 import { openSession, describeAccount } from "./openSession.js"
 import type { ResolvedSite } from "./sites.js"
 import type { Account, Session, Site } from "./types.js"
@@ -79,7 +79,9 @@ export const startLoan = (
     clearTimeout(timer)
     await settle()
     if (!isClean)
-      await site.cleanUp?.(describeAccount(place, account, id, open))
+      await runHook(`\`cleanUp\` of ${account.name}`, () =>
+        site.cleanUp?.(describeAccount(place, account, id, open)),
+      )
     isClean = true
     await settle()
     await giveBack()
@@ -90,9 +92,8 @@ export const startLoan = (
     isOver = true
     ending ??= finish().catch((error: unknown) => {
       ending = undefined
-      warn(
-        `${account.name} could not be given back. Trying again soon. ${messageOf(error)}`,
-      )
+      const step = isClean ? "giving it back" : "its `cleanUp`"
+      warn(`${account.name}: ${step} failed. Trying again soon.`)
       endIn(Math.min(loanTime(site), MINUTE))
       throw error
     })
@@ -107,9 +108,10 @@ export const startLoan = (
       try {
         if (!isAbandoned()) {
           isClean = false
-          const prepare = async () =>
-            site.prepare?.(describeAccount(place, account, id, signIn))
-          await track(prepare())
+          const preparing = runHook(`\`prepare\` of ${account.name}`, () =>
+            site.prepare?.(describeAccount(place, account, id, signIn)),
+          )
+          await track(preparing)
         }
         if (isAbandoned())
           throw new Error("Whoever asked for the account has left")

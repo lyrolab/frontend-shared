@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { isLocalKeycloak, keycloakAdmin } from "./keycloak.js"
 import { loanTime, MINUTE, startLoan, type Loan, type Taken } from "./loan.js"
+import { runHook } from "./hook.js"
 import { messageOf } from "./http.js"
 import { describeAccount, openSession } from "./openSession.js"
 import { completeAccount, type ResolvedSite } from "./sites.js"
@@ -22,8 +23,13 @@ const take = async ({ site }: ResolvedSite, like: string): Promise<Taken> => {
   const end = Math.ceil(Date.now() + loanTime(site) + MARGIN)
   const name = `${MEMBER_PREFIX}${randomBytes(4).toString("hex")}-until-${end}`
   if (pool) {
-    const account = completeAccount(name, await pool.borrow(like), like)
-    return { account, giveBack: () => pool.giveBack(account) }
+    const given = await runHook(`\`pool.borrow\` of ${like}`, () =>
+      pool.borrow(like),
+    )
+    const account = completeAccount(name, given, like)
+    const giveBack = () =>
+      runHook(`\`pool.giveBack\` of ${name}`, () => pool.giveBack(account))
+    return { account, giveBack }
   }
   if (!isLocalKeycloak(authority))
     throw new Error(
@@ -62,7 +68,9 @@ export const createAccounts = (
       const id = isLocalKeycloak(authority)
         ? await keycloakAdmin(authority, admin).ensureUser(account)
         : undefined
-      await fill?.(describeAccount(place, account, id))
+      await runHook(`\`prepare\` of ${account.name}`, () =>
+        fill?.(describeAccount(place, account, id)),
+      )
     }
     const preparing = prepare()
     ready.set(account.name, preparing)

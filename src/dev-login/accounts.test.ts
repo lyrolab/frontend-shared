@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { request as playwright } from "@playwright/test"
 import { request } from "node:http"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
@@ -11,6 +12,7 @@ import {
   startIdentityServer,
   type IdentityServer,
 } from "../../test/dev-login-app/identityServer.js"
+import { runHook } from "./hook.js"
 import { isLocalKeycloak } from "./keycloak.js"
 import { newMember } from "./playwright.js"
 
@@ -98,7 +100,7 @@ describe("a named account", () => {
       }`)
     const refused = await dev.signIn("member")
     expect(refused.status).toBe(500)
-    expect(refused.text).toContain("The API is starting")
+    expect(refused.text).toContain("`prepare` of member failed")
     expect((await dev.signIn("member")).status).toBe(200)
   })
 })
@@ -207,7 +209,7 @@ describe("a loan of newMember", () => {
     const { name } = await lend(dev)
     const failed = await release(dev, name)
     expect(failed.status).toBe(500)
-    expect(failed.text).toContain("The API is down")
+    expect(failed.text).toContain(`\`cleanUp\` of ${name} failed`)
     expect((await dev.signIn(name)).status).toBe(404)
     expect(stepsNow()).toEqual(["clean up"])
     expect((await release(dev, name)).status).toBe(200)
@@ -362,7 +364,7 @@ describe("the preparation of a loan", () => {
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(stepsNow()).toEqual([])
     answer()
-    expect((await asking).text).toContain("No such page")
+    expect((await asking).text).toContain("`prepare` of new-member-")
     expect(stepsNow()).toEqual(["clean up", "give back"])
     const { signInLater } = globalThis as unknown as {
       signInLater: () => Promise<unknown>
@@ -380,8 +382,8 @@ describe("the preparation of a loan", () => {
       set.call(identity.users, id, { ...user, isStuck: true })
     const refused = await dev.post("/members", {})
     expect(refused.status).toBe(500)
-    expect(refused.text).toContain("No such page")
-    expect(dev.log.join()).toContain("could not be given back")
+    expect(refused.text).toContain("`prepare` of new-member-")
+    expect(dev.log.join()).toContain("giving it back failed. Trying again")
     for (const user of identity.users.values()) user.isStuck = false
     await vi.waitFor(() => expect(names()).toEqual([]))
   })
@@ -395,9 +397,119 @@ describe("the preparation of a loan", () => {
         cleanUp: () => { if (failures-- > 0) throw new Error("The API is down") },
       }`)
     const refused = await dev.post("/members", {})
-    expect(refused.text).toContain("No such page")
+    expect(refused.text).toContain("`prepare` of new-member-")
     expect(names()).toHaveLength(1)
     await vi.waitFor(() => expect(names()).toEqual([]))
+  })
+})
+
+describe("an error of the project", () => {
+  /** Calls the API as the account, like a hook does, and fails with the headers it sent. */
+  const callApi = async (headers: Record<string, string>) => {
+    const api = await playwright.newContext({ extraHTTPHeaders: headers })
+    try {
+      await api.get(`${new URL(identity.authority).origin}/no-such-page`, {
+        failOnStatusCode: true,
+      })
+    } catch (error) {
+      errors.push(String(error))
+      throw error
+    } finally {
+      await api.dispose()
+    }
+  }
+  let errors: string[]
+
+  beforeEach(() => {
+    errors = []
+    Object.assign(globalThis, { callApi, failing: "" })
+  })
+
+  const failWith = (failing: string) => Object.assign(globalThis, { failing })
+
+  const SITE = `
+    let token
+    const fail = async (step, headers) => {
+      token = headers ? await headers() : token
+      if (globalThis.failing.split(" ").includes(step)) await globalThis.callApi(token)
+    }
+    export default async ({ env }) => {
+      if (globalThis.failing === "definition") await globalThis.callApi({ Authorization: "Bearer " + env.API_TOKEN })
+      return {
+        authority, clientId, loanMinutes: 0.005,
+        prepare: ({ headers }) => fail("prepare", headers),
+        cleanUp: ({ headers }) => fail("cleanUp", headers),
+        pool: {
+          borrow: async () => {
+            await fail("borrow")
+            return { username: "member@example.test", password: "local-password" }
+          },
+          giveBack: () => fail("giveBack"),
+        },
+      }
+    }`
+
+  it("is told without its text, in the log and in the answer, as it quotes a token", async () => {
+    const written: string[] = []
+    const spies = [process.stdout, process.stderr].map((stream) =>
+      vi.spyOn(stream, "write").mockImplementation((text) => {
+        written.push(String(text))
+        return true
+      }),
+    )
+    vi.stubEnv("API_TOKEN", "token-of-the-environment")
+    const answers: string[] = []
+    try {
+      const dev = await start(SITE)
+      const expectFailure = async (
+        asked: ReturnType<DevServer["post"]>,
+        what: string,
+      ) => {
+        const { status, text } = await asked
+        answers.push(text)
+        expect(status).toBe(500)
+        expect(text).toContain(what)
+        expect(text).toContain("failed. Its error is not shown")
+      }
+      failWith("prepare")
+      await expectFailure(dev.signIn("member"), "`prepare` of member")
+      failWith("")
+      expect((await dev.signIn("member")).status).toBe(200)
+      failWith("borrow")
+      await expectFailure(dev.post("/members", {}), "`pool.borrow` of member")
+      failWith("prepare cleanUp")
+      await expectFailure(dev.post("/members", {}), "`prepare` of new-member-")
+      for (const step of ["cleanUp", "giveBack"]) {
+        failWith("")
+        const { name } = await lend(dev)
+        failWith(step)
+        const what = step === "cleanUp" ? "`cleanUp`" : "`pool.giveBack`"
+        await expectFailure(release(dev, name), `${what} of ${name}`)
+        const warning = `${name}: ${step === "cleanUp" ? "its `cleanUp`" : "giving it back"} failed. Trying again soon.`
+        const warnings = () => dev.log.filter((line) => line === warning)
+        await vi.waitFor(() => expect(warnings().length).toBeGreaterThan(1))
+      }
+      failWith("definition")
+      app?.write("e2e/session.ts", `const authority = ""\n${SITE}`)
+      await expectFailure(dev.signIn("member"), "its function")
+      failWith("")
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+      vi.unstubAllEnvs()
+    }
+    const told = [...answers, ...written, ...(server?.log ?? [])].join("\n")
+    const tokens = [...identity.issued, "token-of-the-environment"]
+    expect(errors.length).toBeGreaterThan(6)
+    for (const error of errors)
+      expect(tokens.some((token) => error.includes(token))).toBe(true)
+    for (const token of tokens) expect(told).not.toContain(token)
+    expect(told).not.toMatch(/Bearer|no-such-page/)
+  })
+
+  it("is kept whole for the code that runs it", async () => {
+    const cause = new Error("No such page")
+    const failing = runHook("`prepare` of member", () => Promise.reject(cause))
+    await expect(failing).rejects.toMatchObject({ cause })
   })
 })
 

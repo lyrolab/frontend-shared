@@ -5,6 +5,7 @@ import type { Plugin, ViteDevServer } from "vite"
 import { createAccounts, type Accounts, type Loans } from "./accounts.js"
 import { findUp, originOf } from "./address.js"
 import { examine, isFromThisMachine, type Accepted } from "./guard.js"
+import { runHook } from "./hook.js"
 import { messageOf, readJson } from "./http.js"
 import { renderPage, type PageContent } from "./page.js"
 import { MEMBERS_PATH, SESSION_PATH, SIGN_IN_PATH } from "./paths.js"
@@ -106,7 +107,7 @@ const createLoader = (server: ViteDevServer) => {
     const env = { ...(envDir && loadEnv(mode, envDir, "")), ...process.env }
     const sites = resolveSites(
       typeof definition === "function"
-        ? await definition({ env, origin })
+        ? await runHook("its function", () => definition({ env, origin }))
         : definition,
       origin,
     )
