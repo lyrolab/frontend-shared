@@ -1,45 +1,13 @@
 import { randomBytes } from "node:crypto"
-import { openCookieSession } from "./cookieSession.js"
 import { isLocalKeycloak, keycloakAdmin } from "./keycloak.js"
-import { openOidcSession } from "./oidcSession.js"
+import { mark, MINUTE, startLoan, type Loan, type Taken } from "./loan.js"
+import { describeAccount, openSession } from "./openSession.js"
 import { completeAccount, type ResolvedSite } from "./sites.js"
-import type { Account, PreparedAccount, Session, Site } from "./types.js"
+import type { Account } from "./types.js"
 
-const MINUTE = 60_000
-const DEFAULT_LOAN_MINUTES = 10
-/** How long the accounts of a killed dev server stay when they were still being prepared. */
-const LONGEST_PREPARATION = 60 * MINUTE
 const MEMBER_PREFIX = "new-member-"
-
-const openSession = (
-  site: Site,
-  origin: string,
-  account: Account,
-): Promise<Session> =>
-  site.session === "cookie"
-    ? openCookieSession(site, origin, account)
-    : openOidcSession(site, account)
-
-const describe = (
-  { site, origin }: ResolvedSite,
-  account: Account,
-  id?: string,
-): PreparedAccount => ({
-  ...account,
-  ...(id && { id }),
-  origin,
-  headers: async () => (await openSession(site, origin, account)).headers,
-  keycloak: keycloakAdmin(site.authority, site.keycloakAdmin).call,
-})
-
-interface Taken {
-  account: Account
-  /** Its id in the local Keycloak, for an account created there. */
-  id?: string
-  /** Says when other dev servers may delete the account, should this one be gone. */
-  markUntil?: (end: number) => Promise<unknown>
-  giveBack: () => unknown
-}
+/** The whole username `take` gives an account it creates. */
+const MEMBER_USERNAME = /^new-member-[0-9a-f]{8}@example\.test$/
 
 /** Borrows or creates an account nobody else has. */
 const take = async ({ site }: ResolvedSite, like: string): Promise<Taken> => {
@@ -56,28 +24,30 @@ const take = async ({ site }: ResolvedSite, like: string): Promise<Taken> => {
   const account = completeAccount(name, {}, like)
   const keycloak = keycloakAdmin(authority, admin)
   const id = await keycloak.createUser(account)
-  const giveBack = () => keycloak.deleteUser(id)
-  const markUntil = (end: number) => keycloak.markUntil(id, end)
+  const taken = {
+    account,
+    id,
+    markUntil: (end: number) => keycloak.markUntil(id, end),
+    giveBack: () => keycloak.deleteUser(id),
+  }
   try {
-    await markUntil(Date.now() + LONGEST_PREPARATION)
+    await mark(taken)
   } catch (error) {
-    await giveBack()
+    await taken.giveBack()
     throw error
   }
-  return { account, id, markUntil, giveBack }
-}
-
-interface Loan {
-  place: ResolvedSite
-  account: Account
-  id?: string
-  /** Nobody signs in with it any more, even when it could not be given back yet. */
-  isOver: boolean
-  end: () => Promise<void>
+  return taken
 }
 
 /** The accounts `newMember` has, by name. */
 export type Loans = Map<string, Loan>
+
+/** An account someone can sign in with: a named one, or one on loan. */
+interface Found {
+  place: ResolvedSite
+  account: Account
+  loan?: Loan
+}
 
 /** Who can sign in on this dev server: the named accounts, and those on loan. */
 export const createAccounts = (
@@ -96,7 +66,7 @@ export const createAccounts = (
       const id = isLocalKeycloak(authority)
         ? await keycloakAdmin(authority, admin).ensureUser(account)
         : undefined
-      await fill?.(describe(place, account, id))
+      await fill?.(describeAccount(place, account, id))
     }
     const preparing = prepare()
     ready.set(account.name, preparing)
@@ -116,88 +86,45 @@ export const createAccounts = (
         .map(({ site }) =>
           keycloakAdmin(site.authority, site.keycloakAdmin).deleteExpired(
             MEMBER_PREFIX,
-            isOnLoan,
+            ({ id, username }) =>
+              MEMBER_USERNAME.test(username) && !isOnLoan(id),
           ),
         ),
     )
   }
   void deleteForgotten()
 
-  const lend = async (
-    place: ResolvedSite,
-    like: string,
-    isAbandoned: () => boolean,
-  ) => {
-    void deleteForgotten()
-    const { site } = place
-    const { account, id, markUntil, giveBack } = await take(place, like)
-    const duration = (site.loanMinutes ?? DEFAULT_LOAN_MINUTES) * MINUTE
-    let isClean = true
-    let timer: NodeJS.Timeout | undefined
-    let ending: Promise<void> | undefined
-
-    const endIn = (delay: number) => {
-      timer = setTimeout(() => void loan.end().catch(() => {}), delay)
-      timer.unref()
-    }
-    const finish = async () => {
-      clearTimeout(timer)
-      if (!isClean) await site.cleanUp?.(describe(place, account, id))
-      isClean = true
-      await giveBack()
-      loans.delete(account.name)
-    }
-    const loan: Loan = {
-      place,
-      account,
-      id,
-      isOver: false,
-      end: () => {
-        loan.isOver = true
-        ending ??= finish().catch((error: unknown) => {
-          ending = undefined
-          warn(`${account.name} could not be given back. Trying again soon.`)
-          endIn(Math.min(duration, MINUTE))
-          throw error
-        })
-        return ending
-      },
-    }
-    loans.set(account.name, loan)
-
-    try {
-      if (!isAbandoned()) {
-        isClean = false
-        await site.prepare?.(describe(place, account, id))
-      }
-      if (isAbandoned())
-        throw new Error("Whoever asked for the account has left")
-      await markUntil?.(Date.now() + duration)
-    } catch (error) {
-      await loan.end().catch(() => {})
-      throw error
-    }
-    // A journey that was killed gives nothing back.
-    endIn(duration)
-    return account
-  }
-
   return {
-    find: (name: string) => {
+    find: (name: string): Found | undefined => {
       const loan = loans.get(name)
-      if (loan && !loan.isOver)
-        return { place: loan.place, account: loan.account }
+      if (loan && !loan.isOver())
+        return { place: loan.place, account: loan.account, loan }
       for (const place of sites) {
         const account = place.named.find((named) => named.name === name)
         if (account) return { place, account }
       }
       return undefined
     },
-    signIn: async (place: ResolvedSite, account: Account) => {
-      if (!loans.has(account.name)) await prepareOnce(place, account)
+    signIn: async ({ place, account, loan }: Found) => {
+      void deleteForgotten()
+      if (loan) return loan.signIn()
+      await prepareOnce(place, account)
       return openSession(place.site, place.origin, account)
     },
-    lend,
+    lend: async (
+      place: ResolvedSite,
+      like: string,
+      isAbandoned: () => boolean,
+    ) => {
+      void deleteForgotten()
+      const taken = await take(place, like)
+      const { account } = taken
+      const forget = () => loans.delete(account.name)
+      const loan = startLoan(place, taken, forget, warn)
+      loans.set(account.name, loan)
+      await loan.prepare(isAbandoned)
+      return account
+    },
     giveBack: async (name: string) => loans.get(name)?.end(),
   }
 }

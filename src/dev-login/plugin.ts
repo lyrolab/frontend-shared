@@ -14,8 +14,15 @@ import type { SessionDefinition } from "./types.js"
 const SESSION_FILE = "e2e/session.ts"
 const LONGEST_BODY = 10_000
 
-/** Kept out of the plugin, which Vite makes again when it restarts. */
-const loans: Loans = new Map()
+/** The loans of each dev server of this process. Kept out of the plugin, which Vite makes again when it restarts. */
+const registry = new Map<string, Loans>()
+
+const loansOf = (root: string, origin: string) => {
+  const key = JSON.stringify([root, origin])
+  const loans: Loans = registry.get(key) ?? new Map()
+  registry.set(key, loans)
+  return loans
+}
 
 export interface DevLoginOptions {
   /** The address a browser opens the dev server at, when something other than `worker up` stands in front of it. */
@@ -105,7 +112,9 @@ const createLoader = (server: ViteDevServer) => {
     )
     return {
       sites,
-      accounts: createAccounts(sites, loans, (message) => logger.warn(message)),
+      accounts: createAccounts(sites, loansOf(root, origin), (message) =>
+        logger.warn(message),
+      ),
     }
   }
 
@@ -188,12 +197,12 @@ const serve = async (
 
   const openSession = async () => {
     const { as: name } = await readBody(request)
-    const { place, account } = find(String(name))
-    const { storage, cookies } = await accounts.signIn(place, account)
+    const found = find(String(name))
+    const { storage, cookies } = await accounts.signIn(found)
     answerJson(
       response,
       200,
-      { storage, home: place.site.home ?? "/" },
+      { storage, home: found.place.site.home ?? "/" },
       { "Set-Cookie": cookies },
     )
   }

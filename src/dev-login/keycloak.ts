@@ -9,8 +9,13 @@ const REALM = /^(.*)\/realms\/([^/]+)\/?$/
  */
 const MARK = "dev-login until "
 
-/** What the dev server that created an account has to take it back itself. */
-const GRACE = 60_000
+/** The time a label of `markUntil` gives. Any other label is someone else's, even one that resembles it. */
+const readMark = (label = "") => {
+  const end = new Date(label.slice(MARK.length))
+  const isOurs =
+    !Number.isNaN(end.getTime()) && label === `${MARK}${end.toISOString()}`
+  return isOurs ? end.getTime() : undefined
+}
 
 const LOCAL_ADMIN: Credentials = { username: "admin", password: "admin" }
 
@@ -144,19 +149,19 @@ export const keycloakAdmin = (
         "text/plain",
       )
     },
-    /** Deletes the accounts whose mark is over, among those whose username has `prefix`. */
-    deleteExpired: async (prefix: string, isKept: (id: string) => boolean) => {
-      const query = new URLSearchParams({ username: prefix, max: "1000" })
+    /** Deletes the accounts whose mark is over, among those found by `search` that `isOurs` accepts. */
+    deleteExpired: async (
+      search: string,
+      isOurs: (user: { id: string; username: string }) => boolean,
+    ) => {
+      const query = new URLSearchParams({ username: search, max: "1000" })
       const { body } = await call("GET", `/users?${query}`)
-      for (const { id } of body as { id: string }[]) {
-        if (isKept(id)) continue
+      for (const user of body as { id: string; username: string }[]) {
+        if (!isOurs(user)) continue
         // Another dev server can delete it meanwhile.
-        const password = await findPassword(id).catch(() => undefined)
-        const label = password?.userLabel ?? ""
-        const end = label.startsWith(MARK)
-          ? Date.parse(label.slice(MARK.length))
-          : Number.NaN
-        if (end + GRACE < Date.now()) await deleteUser(id)
+        const password = await findPassword(user.id).catch(() => undefined)
+        const end = readMark(password?.userLabel)
+        if (end !== undefined && end < Date.now()) await deleteUser(user.id)
       }
     },
   }

@@ -235,7 +235,9 @@ export default defineSession(({ env, origin }) => [
 
 `prepare` and `cleanUp` get the account with its `id` in the local Keycloak, `origin`, `headers()`, which signs in and returns what makes a request to the API theirs, and `keycloak(method, path, body)`, which calls the realm's admin API. `like` is what `newMember({ like: "admin" })` asked for: a named account, or any kind the site's `pool` knows. A seed command can create the same accounts with `keycloakAdmin(authority).ensureUser({ username, password })`, which returns the id.
 
-A dev server that is killed cannot run `cleanUp`. The accounts it created in the local Keycloak carry the end of their loan, as the label of their password. Once that is over, the next dev server to use the same realm deletes them, whenever it loads the session file or creates an account.
+A dev server that is killed cannot run `cleanUp`. The accounts it created in the local Keycloak carry a time, as the label of their password, which a running dev server keeps ten minutes ahead until it has given them back. Once that time is over, any dev server on the same realm deletes them, when it loads the session file, signs someone in or creates an account.
+
+Nobody signs in with an account whose loan is over, and it is given back only once the sign-ins in progress are finished. A session opened before that lasts as long as the identity server allows: a `pool` that lends the same accounts again can end their sessions in `giveBack`.
 
 For a session in a cookie, the plugin follows the app's own sign-in over HTTP, fills in the identity server's form and hands the browser the cookies the app's server set, `__Host-` ones included:
 

@@ -73,7 +73,9 @@ export const startIdentityServer = async () => {
   const users = new Map<string, User>()
   const refreshTokens = new Map<string, string>()
   const codes = new Map<string, string>()
-  const settings = { lifetime: 300 }
+  const settings: { lifetime: number; slowness?: Promise<void> } = {
+    lifetime: 300,
+  }
   const requests: string[] = []
   const issued: string[] = []
 
@@ -139,6 +141,7 @@ export const startIdentityServer = async () => {
         })
 
       if (called === "POST /realms/app/protocol/openid-connect/token") {
+        await settings.slowness
         const refresh = form.get("refresh_token") ?? ""
         const code = form.get("code") ?? ""
         const named = findUser(form.get("username"))
