@@ -2,7 +2,7 @@ import ts from "typescript"
 
 import type { Generated } from "./client.js"
 import type { Range } from "./edits.js"
-import { rangeOf, unwrap } from "./syntax.js"
+import { isOfMsw, rangeOf, unwrap } from "./syntax.js"
 
 const RESPONSES = ["Response", "HttpResponse", "StrictResponse"]
 
@@ -51,10 +51,9 @@ const readResponse = (
     throw new Refused(`its answer sets \`${Object.keys(others)[0]}\``)
   const code = status && Number(status.getText())
   if (status === undefined || (code !== undefined && code < 400)) {
-    const given = code ?? 200
-    if (given !== handler.status)
+    if ((code ?? 200) !== handler.status)
       throw new Refused(
-        `it answers ${given}, where the API answers ${handler.status}`,
+        `it answers ${code ?? 200}, where the API answers ${handler.status}`,
       )
     if (headers) throw new Refused("its answer sets headers")
     if (handler.answer === "other") throw new Refused("it answers a file")
@@ -64,21 +63,14 @@ const readResponse = (
       throw new Refused("it answers nothing, where the API describes a body")
     return hasBody && body ? { kind: "answer", value: body } : { kind: "done" }
   }
-  const values = [status, body, headers].filter((value) => value !== undefined)
+  const given = hasBody ? body : undefined
   return {
     kind: "refusal",
-    values: values.filter((value) => hasBody || value !== body),
+    values: [status, given, headers].filter((value) => value !== undefined),
     parts: [
       rangeOf(status),
-      ...(hasBody && body ? [", ", rangeOf(body)] : []),
-      ...(headers
-        ? [
-            hasBody ? "" : ", undefined",
-            ", { headers: ",
-            rangeOf(headers),
-            " }",
-          ]
-        : []),
+      ...(given || headers ? [", ", given ? rangeOf(given) : "undefined"] : []),
+      ...(headers ? [", { headers: ", rangeOf(headers), " }"] : []),
     ],
   }
 }
@@ -91,10 +83,9 @@ export const waysOut = (expression: ts.Expression): ts.Expression[] => {
     : [node]
 }
 
-/** What an expression answers, where `response` is this file's name for `HttpResponse`. */
+/** What an expression answers. */
 export const readOutcome = (
   checker: ts.TypeChecker,
-  response: string | undefined,
   handler: Generated,
   node: ts.Expression,
 ): Outcome => {
@@ -103,7 +94,7 @@ export const readOutcome = (
     ts.isPropertyAccessExpression(node.expression)
   ) {
     const { expression, name } = node.expression
-    if (expression.getText() === response) {
+    if (isOfMsw(checker, expression)) {
       const [body, init] = node.arguments
       if (name.text === "error") return { kind: "failure" }
       if (name.text === "json" && body)
@@ -113,7 +104,8 @@ export const readOutcome = (
   }
   if (
     ts.isNewExpression(node) &&
-    [response, "Response"].includes(node.expression.getText())
+    (isOfMsw(checker, node.expression) ||
+      node.expression.getText() === "Response")
   ) {
     const [body, init] = node.arguments ?? []
     if (body && !["null", "undefined"].includes(body.getText()))

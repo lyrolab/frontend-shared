@@ -2,12 +2,14 @@ import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { delimiter, dirname, join } from "node:path"
@@ -58,15 +60,20 @@ const read = (name) => readFileSync(join(web, name), "utf8")
 before(() => {
   cpSync(join(import.meta.dirname, "orval-app"), folder, {
     recursive: true,
-    filter: (file) => !file.includes("generated"),
+    filter: (file) => !/generated|node_modules/.test(file),
   })
   // Its own repository: this one ignores the folder, and so would the formatter.
   git("init", "--quiet")
+  // As a project that depends on this package.
+  write("package.json", "{}")
+  writeFileSync(join(folder, ".gitignore"), "node_modules\n")
+  mkdirSync(join(web, "node_modules/@lyrolab"), { recursive: true })
+  symlinkSync(root, join(web, "node_modules/@lyrolab/frontend-shared"))
   succeed("orval")
 })
 after(() => rmSync(folder, { recursive: true }))
 
-test("the generated client compiles, and its handlers hold no random data", () => {
+test("the generated client compiles, asks for the key of an identity, and holds no random data", () => {
   succeed("tsc", "--noEmit")
   const handlers = read("src/api/generated/notes/notes.msw.ts")
   assert.doesNotMatch(handlers, /faker/)
@@ -76,22 +83,37 @@ test("the generated client compiles, and its handlers hold no random data", () =
   )
 })
 
-test("generating again changes nothing until the description does", () => {
-  const check = () => {
-    succeed("orval")
-    git("add", "--intent-to-add", "web/src/api/generated")
-    return run("git", "diff", "--exit-code", "--", "src/api/generated").status
+const commit = (message) => {
+  git("add", "--all")
+  git("commit", "--quiet", "--allow-empty", "--message", message)
+}
+
+test("`lyro-orval check` refuses a committed client Orval would write otherwise", () => {
+  const notes = "src/api/generated/notes/notes.ts"
+  const refuses = (name) => {
+    const { status, output } = lyroOrval("check")
+    assert.equal(status, 1, output)
+    assert.match(output, new RegExp(name.replaceAll(".", "\\.")))
   }
-  git("add", ".")
-  git("commit", "--quiet", "--message", "client")
-  assert.equal(check(), 0)
+  refuses("src/api/generated/")
+  commit("client")
+  assert.equal(lyroOrval("check").status, 0)
+
+  const current = read(notes)
+  rmSync(join(web, notes))
+  commit("deleted")
+  refuses(notes)
+  write(notes, `${current}\nexport const mine = 1\n`)
+  commit("edited")
+  refuses(notes)
+  commit("generated again")
 
   const description = join(folder, "backend/openapi.json")
-  const current = readFileSync(description, "utf8")
-  writeFileSync(description, current.replaceAll('"locale"', '"language"'))
-  assert.equal(check(), 1)
-  writeFileSync(description, current)
-  succeed("orval")
+  const api = readFileSync(description, "utf8")
+  writeFileSync(description, api.replaceAll('"locale"', '"language"'))
+  refuses("src/api/generated/model/meDto.ts")
+  writeFileSync(description, api)
+  assert.equal(lyroOrval("check").status, 0)
 })
 
 test("the app's tests pass with the handlers, and its files keep the rules", () => {
@@ -127,9 +149,35 @@ const path = \`\${API}/notes/\${NOTE.id}\`
 
 server.use(http.delete(path, () => new HttpResponse(null, { status: 204 })))
 `,
+    to: [`{ noteId: NOTE.id }`, `getNotesControllerRemoveMockHandler(nothing)`],
+  },
+  "a constant that can still change": {
+    from: `const ME = { name: "Lin", locale: "en" as const }
+const GONE = { code: "gone" }
+
+server.use(
+  http.get("*/api/v1/me", () => HttpResponse.json(ME)),
+  http.get("*/api/v1/notes/:noteId", () => HttpResponse.json(GONE, { status: 404 })),
+)
+ME.name = "Kay"
+GONE.code = "deleted"
+`,
     to: [
-      `withParams({ noteId: NOTE.id }, getNotesControllerRemoveMockHandler(nothing))`,
+      `getGetMeMockHandler(() => ME)`,
+      `getNotesControllerFindMockHandler(() => respond(404, GONE)())`,
     ],
+  },
+  "MSW by another name": {
+    from: `import * as network from "msw"
+
+server.use(
+  network.http.get("*/api/v1/me", () =>
+    network.HttpResponse.json({ code: "no" }, { status: 403 }),
+  ),
+)
+`,
+    to: [`getGetMeMockHandler(respond(403, { code: "no" }))`],
+    gone: [`"msw"`],
   },
   "a full answer, which keeps what the test speaks of": {
     from: `server.use(
@@ -194,8 +242,8 @@ server.use(
 )
 `,
     to: [
-      `note({ id, title: "Made", status: "published", author: noteAuthor() })`,
-      `getNotesControllerListMockHandler(() => notePage({ items: notes }))`,
+      `note({ id, title: "Made", status: "published" })`,
+      `getNotesControllerListMockHandler(() => ({ items: notes, nextCursor: null }))`,
       `const created = note({ ...made("2"), title })`,
       `return created\n`,
       `    notes = notes.filter(({ id }) => id !== params.noteId)
@@ -213,6 +261,18 @@ server.use(http.get("*/api/v1/me", () => HttpResponse.json({ ...me, name: "Kay" 
 
 /** Handlers it leaves, each with the reason it gives. */
 const left = {
+  "a handler that would take the calls of another host": [
+    `http.get("*/api/v1/me", () => HttpResponse.error()), http.get("https://files.test/v1/me", () => HttpResponse.error())`,
+    /any host and prefix, so it could take the calls of `GET "https:\/\/files\.test\/v1\/me"`/,
+  ],
+  "a handler that would take the calls of a longer address": [
+    `http.get("*/api/v1/me", () => HttpResponse.error()), http.get("*/api/v1/teams/:id/v1/me", () => HttpResponse.error())`,
+    /could take the calls of/,
+  ],
+  "a method read by its name": [
+    `http["get"]("*/api/v1/me", () => HttpResponse.error())`,
+    /not written `http\.method/,
+  ],
   "an address of another company": [
     `http.get("https://files.test/v1/me", () => HttpResponse.json({}))`,
     /is not under/,
@@ -267,7 +327,10 @@ describe("lyro-orval rewrite", () => {
   let output
   const fileOf = (kind, index) => `test/${kind}-${index}.ts`
 
+  const mine = `export const notePage = { items: [] }\n`
+
   before(() => {
+    write("fixtures/notePage.ts", mine)
     for (const [index, { from }] of Object.values(rewritten).entries())
       write(fileOf("rewritten", index), IMPORTS + from)
     for (const [index, [handler]] of Object.values(left).entries())
@@ -303,8 +366,8 @@ describe("lyro-orval rewrite", () => {
       `import type { MeDto } from "@/api/generated/model"
 
 export const me = (overrides: Partial<MeDto> = {}): MeDto => ({
-  name: "name",
-  locale: "en",
+  name: "Grace",
+  locale: "fr",
   ...overrides,
 })
 `,
@@ -316,11 +379,14 @@ export const me = (overrides: Partial<MeDto> = {}): MeDto => ({
         "utf8",
       ),
     )
+    assert.equal(read("fixtures/notePage.ts"), mine)
     succeed("tsc", "--noEmit")
   })
 
-  test("says how much it did", () => {
-    assert.match(output, /10 of 22 handlers rewritten/)
+  test("says how much it did, and lists all the rest", () => {
+    assert.match(output, /13 of 30 handlers rewritten/)
+    const listed = output.match(/^test\/left-.*\n {2}left: /gm)
+    assert.equal(listed.length, 30 - 13)
   })
 })
 
@@ -331,19 +397,29 @@ describe("lyro-orval exceptions", () => {
   before(() => {
     for (const file of readdirSync(join(web, "test")))
       if (/^(left|rewritten)-/.test(file)) rmSync(join(web, "test", file))
+    commit("base")
     write("test/one.ts", old)
     write("test/two.ts", old)
   })
 
-  test("lists the present ones, then only shrinks", () => {
+  const since = () => lyroOrval("exceptions", "--since", "HEAD")
+
+  test("starts with the present ones, in the change that adds its script", () => {
     assert.match(lyroOrval("exceptions").output, /holds 2 exceptions/)
     assert.deepEqual(JSON.parse(read(LIST)), {
       "no-handwritten-handlers": { "test/one.ts": 1, "test/two.ts": 1 },
     })
     succeed("oxlint")
-    git("add", ".")
-    git("commit", "--quiet", "--message", "base")
+    assert.match(since().output, /Call this from a script of package\.json/)
+    write(
+      "package.json",
+      `{ "scripts": { "lint:exceptions": "lyro-orval exceptions --since HEAD" } }`,
+    )
+    assert.match(since().output, /The list starts here/)
+    commit("start")
+  })
 
+  test("only shrinks, and follows a file that moves", () => {
     rmSync(join(web, "test/one.ts"))
     renameSync(join(web, "test/two.ts"), join(web, "test/moved.ts"))
     git("add", ".")
@@ -351,7 +427,7 @@ describe("lyro-orval exceptions", () => {
     assert.deepEqual(JSON.parse(read(LIST)), {
       "no-handwritten-handlers": { "test/moved.ts": 1 },
     })
-    assert.equal(lyroOrval("exceptions", "--since", "HEAD").status, 0)
+    assert.equal(since().status, 0)
 
     write("test/new.ts", old)
     const refused = lyroOrval("exceptions")
@@ -362,13 +438,33 @@ describe("lyro-orval exceptions", () => {
     )
   })
 
+  const addByHand = () =>
+    write(
+      LIST,
+      JSON.stringify({ "no-handwritten-handlers": { "test/new.ts": 1 } }),
+    )
+
   test("refuses one added by hand", () => {
-    const list = JSON.parse(read(LIST))
-    list["no-handwritten-handlers"]["test/new.ts"] = 1
-    write(LIST, JSON.stringify(list))
+    rmSync(join(web, "test/moved.ts"))
+    addByHand()
     assert.equal(run("oxlint").status, 0)
-    const { status, output } = lyroOrval("exceptions", "--since", "HEAD")
+    const { status, output } = since()
     assert.equal(status, 1)
     assert.match(output, /only shrinks/)
+  })
+
+  test("goes with the last one, and does not come back", () => {
+    rmSync(join(web, "test/new.ts"))
+    write(LIST, "{}")
+    assert.match(lyroOrval("exceptions").output, /No exception is left/)
+    assert.ok(!existsSync(join(web, LIST)))
+    assert.equal(since().status, 0)
+    commit("done")
+    assert.equal(since().status, 0)
+
+    write("test/new.ts", old)
+    assert.equal(lyroOrval("exceptions").status, 1)
+    addByHand()
+    assert.equal(since().status, 1)
   })
 })

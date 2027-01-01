@@ -2,14 +2,6 @@ import type { HttpHandler, HttpResponseResolver } from "msw"
 
 type ResolverInfo = Parameters<HttpResponseResolver>[0]
 
-/** Whether a body is the standard one of a refusal, "problem details" (RFC 9457). */
-const isProblem = (body: unknown) =>
-  typeof body === "object" &&
-  body !== null &&
-  "title" in body &&
-  "status" in body &&
-  typeof body.status === "number"
-
 /** Answers from within a handler, whatever else it was to return. */
 export type Answering = () => never
 
@@ -35,10 +27,7 @@ export function respond(
     if (typeof answer !== "number") throw answer.clone()
     const sent = new Headers(headers)
     if (body !== undefined && !sent.has("Content-Type"))
-      sent.set(
-        "Content-Type",
-        `application/${isProblem(body) ? "problem+json" : "json"}`,
-      )
+      sent.set("Content-Type", "application/json")
     throw new Response(body === undefined ? null : JSON.stringify(body), {
       status: answer,
       headers: sent,

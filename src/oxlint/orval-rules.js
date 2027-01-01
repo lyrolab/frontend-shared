@@ -2,22 +2,21 @@ import { dirname, resolve } from "node:path"
 
 import { withExceptions } from "./exceptions.js"
 import {
-  importedName,
   importOf,
   isFunction,
   memberName,
+  originOf,
   returnsOf,
   specifierName,
   textOf,
   unwrap,
-  valuesOf,
-  variableOf,
   visitModules,
 } from "./syntax.js"
 
 const HANDLER = /^get[A-Z]\w*MockHandler$/
 const ALL_HANDLERS = /^get[A-Z]\w*Mock$/
 const HANDLER_FILE = /\.msw(\.[jt]s)?$/
+const TESTING = "@lyrolab/frontend-shared/orval/testing"
 
 const WRITTEN =
   "Do not write an answer here. Call the fixture, and pass it what this test needs: `note({ title: … })`."
@@ -33,21 +32,25 @@ const options = (properties) => [
 const USE_ORVAL =
   "Use the handler Orval generates for this call, `get…MockHandler(…)`, with an answer from the fixtures folder."
 
+const withoutExtension = (path) => path.replace(/\/+$|\.[mc]?[jt]sx?$/, "")
+
 /**
  * Whether an import, from this file, reaches one of these modules. Each is a package, or a path
  * from the front end's folder; an alias hides where a path starts, so its end is what counts.
  */
-const reaches = (modules, filename) => {
-  const ends = modules.map(
-    (module) =>
-      `/${module.replace(/^(\.?\/)?(src\/)?|\/+$|\.[mc]?[jt]sx?$/g, "")}/`,
-  )
+const reaches = (modules, { cwd, filename }) => {
+  const absolute = (from, path) => resolve(from, path).replaceAll("\\", "/")
+  const ends = modules.map((module) => {
+    const path = withoutExtension(module).replace(/^\.\//, "")
+    return path.startsWith("../")
+      ? `${absolute(cwd, path)}/`
+      : `/${path.replace(/^src\//, "")}/`
+  })
   return (source) => {
     const path = source.startsWith(".")
-      ? resolve(dirname(filename), source).replaceAll("\\", "/")
-      : source
-    const whole = `/${path.replace(/\.[mc]?[jt]sx?$/, "")}/`
-    return ends.some((end) => whole.includes(end))
+      ? absolute(dirname(filename), source)
+      : `/${source}`
+    return ends.some((end) => `${withoutExtension(path)}/`.includes(end))
   }
 }
 
@@ -109,17 +112,12 @@ const isRefusal = (init) =>
       key && specifierName(key) === "status" && unwrap(value).value >= 400,
   )
 
-/** Whether a value is written here, rather than taken from a fixture. */
-const isWritten = (context, expression, seen = new Set()) => {
+/** Whether an expression writes an answer on the spot. What a name stands for is not looked up. */
+const isWritten = (context, expression) => {
   const node = unwrap(expression)
-  if (!node || seen.has(node)) return false
-  seen.add(node)
-  const check = (value) => isWritten(context, value, seen)
-  const checkCallbacks = (values) =>
-    values.filter((value) => isFunction(unwrap(value))).some(check)
-
+  const check = (value) => isWritten(context, value)
   if (isFunction(node)) return returnsOf(context, node).some(check)
-  switch (node.type) {
+  switch (node?.type) {
     case "ObjectExpression":
       return true
     case "ArrayExpression":
@@ -130,44 +128,28 @@ const isWritten = (context, expression, seen = new Set()) => {
       return check(node.consequent) || check(node.alternate)
     case "LogicalExpression":
       return check(node.left) || check(node.right)
-    case "SequenceExpression":
-      return check(node.expressions.at(-1))
-    case "Identifier":
-      return valuesOf(context, node).some(check)
-    case "MemberExpression": {
-      const object = unwrap(node.object)
-      const name = memberName(node)
-      const owners =
-        object.type === "Identifier" ? valuesOf(context, object) : [object]
-      return owners
-        .map(unwrap)
-        .flatMap((owner) =>
-          owner.type === "ObjectExpression" ? owner.properties : [],
-        )
-        .some(
-          (property) =>
-            property.type === "Property" &&
-            (property.key.name ?? property.key.value) === name &&
-            check(property.value),
-        )
-    }
+    case "NewExpression":
+      return (
+        node.callee.name === "Response" &&
+        check(node.arguments[0]) &&
+        !isRefusal(node.arguments[1])
+      )
     case "CallExpression": {
       const callee = unwrap(node.callee)
-      // Of a whole response, as `respondWith` takes them, only a refusal may say its own.
-      if (callee.object?.name === "Response" && memberName(callee) === "json")
-        return check(node.arguments[0]) && !isRefusal(node.arguments[1])
-      if (callee.type === "Identifier")
-        return callee.name === "structuredClone" && !variableOf(context, callee)
-          ? node.arguments.some(check)
-          : valuesOf(context, callee).some(check)
-      if (callee.type !== "MemberExpression") return check(callee)
-      // `Object.assign({ … })`, `[{ … }].slice(1)`, `names.map((name) => ({ name }))`
-      return (
-        (callee.object.name === "Object" && node.arguments.some(check)) ||
-        (unwrap(callee.object).type === "ArrayExpression" &&
-          check(callee.object)) ||
-        checkCallbacks(node.arguments)
-      )
+      if (callee.type !== "MemberExpression") return false
+      const [first, second] = node.arguments
+      switch (`${callee.object.name}.${memberName(callee)}`) {
+        // Of a whole response, only a refusal may say its own.
+        case "Response.json":
+          return check(first) && !isRefusal(second)
+        case "JSON.stringify":
+        case "Promise.resolve":
+        case "Object.assign":
+          return node.arguments.some(check)
+        default:
+          // `names.map((name) => ({ name }))`
+          return isFunction(unwrap(first)) && check(first)
+      }
     }
     default:
       return false
@@ -194,42 +176,34 @@ const answersFromFixtures = {
     })
     if (exportsOnly) return modules
 
+    const isNothing = (answer) =>
+      !answer || answer.name === "undefined" || answer.operator === "void"
+
     const checkCall = (node) => {
-      const name = importedName(context, node.callee)
-      const [answer, body] = node.arguments
-      if (!name) return
-      if (ALL_HANDLERS.test(name)) {
-        const callee = unwrap(node.callee)
-        const source =
-          callee.type === "Identifier" && importOf(context, callee)?.source
-        if (source ? HANDLER_FILE.test(source) : callee.type !== "Identifier")
-          context.report({
-            node,
-            message: `\`${name}()\` answers every call with nothing. Give each handler the screen needs an answer from the fixtures folder.`,
-          })
-      } else if (HANDLER.test(name)) {
-        const given = unwrap(answer)
-        if (!given || given.name === "undefined" || given.operator === "void")
-          context.report({
-            node,
-            message: `\`${name}\` answers nothing. Give it an answer from the fixtures folder, or \`nothing\` when the call has no body.`,
-          })
-        else if (isWritten(context, given))
-          context.report({
-            node: answer,
-            message: WRITTEN,
-          })
-      } else if (name === "respondWith") {
-        if (isWritten(context, answer))
-          context.report({ node: answer, message: WRITTEN })
-      } else if (name === "respond" && body) {
-        const status = unwrap(answer)
-        if (!(status.value >= 400) && isWritten(context, body))
-          context.report({
-            node: body,
-            message:
-              "Do not write an answer here. Only a refusal (400 and more) may say its own: take this one from the fixtures folder.",
-          })
+      const { source, name } = originOf(context, node.callee) ?? {}
+      const [answer, body] = node.arguments.map(unwrap)
+      const refuse = (message, at = node) =>
+        context.report({ node: at, message })
+      if (HANDLER_FILE.test(source) && ALL_HANDLERS.test(name))
+        refuse(
+          `\`${name}()\` answers every call with nothing. Give each handler the screen needs an answer from the fixtures folder.`,
+        )
+      else if (HANDLER.test(name)) {
+        if (isNothing(answer))
+          refuse(
+            `\`${name}\` answers nothing. Give it an answer from the fixtures folder, or \`nothing\` when the call has no body.`,
+          )
+        else if (isWritten(context, answer)) refuse(WRITTEN, answer)
+      } else if (source !== TESTING) return
+      else if (name === "respondWith" && isWritten(context, answer))
+        refuse(WRITTEN, answer)
+      else if (name === "respond") {
+        const written = body ?? answer
+        if (!(body && answer.value >= 400) && isWritten(context, written))
+          refuse(
+            "Do not write an answer here. Only a refusal (400 and more) may say its own: take this one from the fixtures folder.",
+            written,
+          )
       }
     }
     return {
@@ -251,7 +225,7 @@ const noMockedClient = {
     schema: options({ modules: strings }),
   },
   create(context) {
-    const isClient = reaches(context.options[0].modules, context.filename)
+    const isClient = reaches(context.options[0].modules, context)
     const report = (node, source) =>
       context.report({
         node,
@@ -260,7 +234,7 @@ const noMockedClient = {
     return {
       CallExpression(node) {
         const callee = unwrap(node.callee)
-        const method = importedName(context, callee)
+        const method = callee.type === "MemberExpression" && memberName(callee)
         const target = unwrap(node.arguments[0])
         if (!target) return
         if (["mock", "doMock"].includes(method)) {
@@ -284,7 +258,7 @@ const noOldClient = {
     schema: options({ modules: strings }),
   },
   create(context) {
-    const isOld = reaches(context.options[0].modules, context.filename)
+    const isOld = reaches(context.options[0].modules, context)
     const check = (node, source) => {
       if (isOld(source))
         context.report({

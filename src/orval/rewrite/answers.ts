@@ -2,7 +2,7 @@ import ts from "typescript"
 
 import type { Edit, Range, Unit } from "./edits.js"
 import { plainValue, type Fixtures } from "./fixtures.js"
-import { findNodes, returnsOf, symbolOf, unwrap } from "./syntax.js"
+import { assignedTo, returnsOf, symbolOf, unwrap } from "./syntax.js"
 
 export interface Names {
   /** The name this file gives to something it imports. */
@@ -41,21 +41,15 @@ const itemOf = (checker: ts.TypeChecker, type: ts.Type) =>
   )
 
 /** Whether the test speaks of a value again, so that its answer must keep showing it. */
-const isNamedElsewhere = (source: ts.SourceFile, value: ts.Expression) => {
-  if (ts.isStringLiteral(value))
-    return value.text !== "" && source.text.split(value.text).length > 2
-  if (ts.isNumericLiteral(value))
-    return (
-      (source.text.match(new RegExp(`\\b${value.text}\\b`, "g")) ?? []).length >
-      1
-    )
-  return false
-}
+const isNamedElsewhere = (source: ts.SourceFile, value: ts.Node): boolean =>
+  ts.isStringLiteralLike(value) || ts.isNumericLiteral(value)
+    ? value.text !== "" && source.text.split(value.text).length > 2
+    : (ts.forEachChild(value, (child) => isNamedElsewhere(source, child)) ??
+      false)
 
-/** The fields an answer gives in plain code, save those the test speaks of again. */
+/** The fields an answer writes out in full, as the model has them. */
 const plainFields = (
   checker: ts.TypeChecker,
-  source: ts.SourceFile,
   node: ts.ObjectLiteralExpression,
   model: ts.Type,
 ) => {
@@ -68,7 +62,6 @@ const plainFields = (
     if (
       value !== undefined &&
       field &&
-      !isNamedElsewhere(source, initializer) &&
       checker.isTypeAssignableTo(
         checker.getTypeAtLocation(initializer),
         checker.getTypeOfSymbol(field),
@@ -79,19 +72,51 @@ const plainFields = (
   return plain
 }
 
-/** What the file assigns to a variable after it declares it. */
-const assignedTo = (
+/** What a value of this file is made from, each with its type. */
+const sourcesOf = (
   checker: ts.TypeChecker,
-  declaration: ts.VariableDeclaration,
-) =>
-  findNodes(declaration.getSourceFile(), ts.isBinaryExpression)
-    .filter(
-      ({ left, operatorToken }) =>
-        operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        ts.isIdentifier(left) &&
-        symbolOf(checker, left)?.valueDeclaration === declaration,
+  source: ts.SourceFile,
+  node: ts.Expression,
+  type: ts.Type,
+): [ts.Expression, ts.Type | undefined][] => {
+  const all = (nodes: ts.Expression[], of: ts.Type | undefined = type) =>
+    nodes.map((one): [ts.Expression, typeof of] => [one, of])
+  const declarationOf = (name: ts.Node) => {
+    const declaration = symbolOf(checker, name)?.valueDeclaration
+    return declaration?.getSourceFile() === source ? declaration : undefined
+  }
+  if (ts.isConditionalExpression(node))
+    return all([node.whenTrue, node.whenFalse])
+  if (ts.isBinaryExpression(node)) return all([node.left, node.right])
+  if (ts.isAwaitExpression(node)) return all([node.expression])
+  if (ts.isArrayLiteralExpression(node))
+    return node.elements.flatMap((element) =>
+      ts.isSpreadElement(element)
+        ? all([element.expression])
+        : all([element], itemOf(checker, type)),
     )
-    .map(({ right }) => right)
+  if (ts.isIdentifier(node)) {
+    const declaration = declarationOf(node)
+    return declaration && ts.isVariableDeclaration(declaration)
+      ? all([
+          ...(declaration.initializer ? [declaration.initializer] : []),
+          ...assignedTo(checker, declaration),
+        ])
+      : []
+  }
+  if (!ts.isCallExpression(node)) return []
+  const callee = unwrap(node.expression)
+  const isMap =
+    ts.isPropertyAccessExpression(callee) && callee.name.text === "map"
+  const declared = isMap ? node.arguments[0] : declarationOf(callee)
+  const fn =
+    declared && ts.isVariableDeclaration(declared)
+      ? declared.initializer
+      : declared
+  return fn && (ts.isArrowFunction(fn) || ts.isFunctionDeclaration(fn))
+    ? all(returnsOf(fn), isMap ? itemOf(checker, type) : type)
+    : []
+}
 
 /** A field with the comment above it. */
 const withComment = (property: ts.Node): Range => [
@@ -130,31 +155,35 @@ export const createAnswers = ({
       unit.refused = "the API gives it no single model"
       return
     }
-    const required = model.type
-      .getProperties()
-      .filter((property) => !isOptional(property))
-    const given = checker.getTypeAtLocation(node)
-    const missing = required.filter(({ name }) => {
-      const field = given.getProperty(name)
-      return !field || isOptional(field)
-    })
-    if (missing.length > 0) {
-      unit.refused = `it leaves out ${missing.map(({ name }) => `\`${name}\``).join(", ")} of ${model.name}`
-      return
+    const moveFields = (into: Unit) => {
+      for (const property of node.properties) {
+        const field =
+          property.name && model.type.getProperty(property.name.getText())
+        if (field && ts.isPropertyAssignment(property))
+          move(
+            property.initializer,
+            checker.getTypeOfSymbol(field),
+            into,
+            false,
+          )
+      }
     }
-
     const isWhole = !node.properties.some(ts.isSpreadAssignment)
-    const plain = plainFields(checker, source, node, model.type)
+    const plain = plainFields(checker, node, model.type)
     const fixture = fixtures.get(
       model.name,
-      required.map((property) => ({
-        name: property.name,
-        type: checker.getTypeOfSymbol(property),
-      })),
-      // `true` and its like are what an answer is about, not what every one has.
-      new Map([...plain].filter(([, value]) => /^["'\d]/.test(value))),
-      checker,
+      model.type
+        .getProperties()
+        .filter((property) => !isOptional(property))
+        .map(({ name }) => name),
+      isWhole ? plain : new Map(),
     )
+    if (typeof fixture === "string") {
+      unit.refused = fixture
+      moveFields(within)
+      return
+    }
+    const given = checker.getTypeAtLocation(node)
     const extra = [...(fixture.fields?.keys() ?? [])].find((name) => {
       const field = given.getProperty(name)
       return !field || isOptional(field)
@@ -170,7 +199,8 @@ export const createAnswers = ({
         !isWhole ||
         name === undefined ||
         !plain.has(name) ||
-        fixture.fields?.get(name) !== plain.get(name)
+        fixture.fields?.get(name) !== plain.get(name) ||
+        isNamedElsewhere(source, property)
       )
     })
     const name = names.use(unit, fixture.name, fixture.file)
@@ -186,12 +216,7 @@ export const createAnswers = ({
           ]
         : [`${name}()`],
     })
-    for (const property of node.properties) {
-      const field =
-        property.name && model.type.getProperty(property.name.getText())
-      if (field && ts.isPropertyAssignment(property))
-        move(property.initializer, checker.getTypeOfSymbol(field), unit, false)
-    }
+    moveFields(unit)
   }
 
   /** Follows an answer to the objects this file writes for it. */
@@ -204,52 +229,11 @@ export const createAnswers = ({
     const node = unwrap(expression)
     if (!type || seen.has(node)) return
     seen.add(node)
-    const each = (nodes: readonly ts.Expression[], of: ts.Type | undefined) => {
-      for (const one of nodes) move(one, of, within, isAnswer)
-    }
-
     if (ts.isObjectLiteralExpression(node))
       moveObject(node, type, isAnswer, within)
-    else if (ts.isArrayLiteralExpression(node))
-      for (const element of node.elements)
-        if (ts.isSpreadElement(element))
-          move(element.expression, type, within, isAnswer)
-        else move(element, itemOf(checker, type), within, isAnswer)
-    else if (ts.isConditionalExpression(node))
-      each([node.whenTrue, node.whenFalse], type)
-    else if (ts.isAwaitExpression(node))
-      move(node.expression, type, within, isAnswer)
-    else if (ts.isBinaryExpression(node)) each([node.left, node.right], type)
-    else if (ts.isIdentifier(node)) {
-      const declaration = symbolOf(checker, node)?.valueDeclaration
-      if (
-        declaration?.getSourceFile() !== source ||
-        !ts.isVariableDeclaration(declaration)
-      )
-        return
-      if (declaration.initializer)
-        move(declaration.initializer, type, within, isAnswer)
-      each(assignedTo(checker, declaration), type)
-    } else if (ts.isCallExpression(node)) {
-      const callee = unwrap(node.expression)
-      if (ts.isIdentifier(callee)) {
-        const declaration = symbolOf(checker, callee)?.valueDeclaration
-        if (declaration?.getSourceFile() !== source) return
-        const fn =
-          ts.isVariableDeclaration(declaration) && declaration.initializer
-            ? unwrap(declaration.initializer)
-            : declaration
-        if (ts.isArrowFunction(fn) || ts.isFunctionDeclaration(fn))
-          each(returnsOf(fn), type)
-      } else if (
-        ts.isPropertyAccessExpression(callee) &&
-        callee.name.text === "map"
-      ) {
-        const [callback] = node.arguments
-        if (callback && ts.isArrowFunction(callback))
-          each(returnsOf(callback), itemOf(checker, type))
-      }
-    }
+    else
+      for (const [from, fromType] of sourcesOf(checker, source, node, type))
+        move(from, fromType, within, isAnswer)
   }
   return move
 }

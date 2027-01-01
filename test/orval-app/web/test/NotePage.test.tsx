@@ -1,4 +1,4 @@
-import { nothing, respond } from "@lyrolab/frontend-shared/orval/testing"
+import { nothing } from "@lyrolab/frontend-shared/orval/testing"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it } from "vitest"
@@ -10,7 +10,7 @@ import {
 import { NotePage } from "@/notes/NotePage"
 
 import { note } from "../fixtures/note"
-import { problem } from "../fixtures/problem"
+import { refusal } from "../fixtures/problem"
 import { server } from "./server"
 
 afterEach(cleanup)
@@ -42,9 +42,7 @@ it("shows a note, then deletes it", async () => {
 it("says why it could not delete one", async () => {
   server.use(
     getNotesControllerFindMockHandler(note()),
-    getNotesControllerRemoveMockHandler(
-      respond(409, problem({ status: 409, code: "note_changed" })),
-    ),
+    getNotesControllerRemoveMockHandler(refusal(409, "note_changed")),
   )
   open()
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }))
@@ -54,7 +52,7 @@ it("says why it could not delete one", async () => {
 })
 
 it("says that a note is gone", async () => {
-  server.use(getNotesControllerFindMockHandler(respond(404, problem())))
+  server.use(getNotesControllerFindMockHandler(refusal(404, "not_found")))
   open()
   expect(await screen.findByText("This note is gone.")).toBeDefined()
 })

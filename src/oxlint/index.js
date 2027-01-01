@@ -156,29 +156,23 @@ const orvalOverrides = (
     ...oldModules,
     ...dataQueryDirs,
   ].flat()
-  const noOldClient = oldModules.length > 0 && {
-    "lyrolab/no-old-client": ["error", { modules: oldModules }],
-  }
   const fixtureFiles = `${fixtures}/**`
+  const answerRules = (options) => ({
+    "lyrolab/no-handwritten-handlers": ["error", options],
+    "lyrolab/answers-from-fixtures": ["error", options],
+  })
   return [
     {
-      files: folders,
-      excludeFiles: [fixtureFiles],
+      files: ["**"],
       rules: {
-        "lyrolab/no-handwritten-handlers": "error",
-        "lyrolab/answers-from-fixtures": "error",
         "lyrolab/no-mocked-client": ["error", { modules }],
-        ...noOldClient,
+        ...(oldModules.length > 0 && {
+          "lyrolab/no-old-client": ["error", { modules: oldModules }],
+        }),
       },
     },
-    {
-      files: [fixtureFiles],
-      rules: {
-        "lyrolab/no-handwritten-handlers": ["error", { exportsOnly: true }],
-        "lyrolab/answers-from-fixtures": ["error", { exportsOnly: true }],
-        ...noOldClient,
-      },
-    },
+    { files: folders, excludeFiles: [fixtureFiles], rules: answerRules({}) },
+    { files: [fixtureFiles], rules: answerRules({ exportsOnly: true }) },
   ]
 }
 
@@ -277,6 +271,7 @@ export function lyrolabFrontend({
       ".output/**",
       ...(clients || [])
         .flat()
+        .map((path) => path.replace(/^\.\//, ""))
         .filter((path) => path.startsWith("src/"))
         .map((path) => `${path}/**`),
       ...ignores,

@@ -20,6 +20,36 @@ export const symbolOf = (checker: ts.TypeChecker, node: ts.Node) => {
     : symbol
 }
 
+const isFromMsw = (node: ts.Node | undefined) =>
+  node?.getSourceFile().fileName.includes("/node_modules/msw/") ?? false
+
+/** Whether a name, or a property of a namespace, is `http` or `HttpResponse`. */
+export const isOfMsw = (checker: ts.TypeChecker, node: ts.Node) => {
+  if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node))
+    return false
+  const symbol = symbolOf(checker, node)
+  return (
+    /^(http|HttpResponse)$/.test(symbol?.name ?? "") &&
+    isFromMsw(symbol?.declarations?.[0])
+  )
+}
+
+/** Every call that makes a handler with MSW itself, whatever this file calls it. */
+export const findHandlers = (checker: ts.TypeChecker, source: ts.SourceFile) =>
+  findNodes(
+    source,
+    (node): node is ts.CallExpression | ts.NewExpression =>
+      ts.isCallExpression(node) || ts.isNewExpression(node),
+  ).filter((call) => {
+    const signature = checker.getResolvedSignature(call)
+    return (
+      isFromMsw(signature?.declaration) &&
+      /^(Http|GraphQL|WebSocket)Handler$/.test(
+        signature!.getReturnType().getSymbol()?.name ?? "",
+      )
+    )
+  })
+
 /** Every node inside another that passes a test. `into` says which ones to look into. */
 export const findNodes = <Found extends ts.Node>(
   node: ts.Node,
@@ -34,6 +64,20 @@ export const findNodes = <Found extends ts.Node>(
   ts.forEachChild(node, visit)
   return found
 }
+
+/** What the file assigns to a variable or a parameter after it declares it. */
+export const assignedTo = (
+  checker: ts.TypeChecker,
+  declaration: ts.Declaration,
+) =>
+  findNodes(declaration.getSourceFile(), ts.isBinaryExpression)
+    .filter(
+      ({ left, operatorToken }) =>
+        operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isIdentifier(left) &&
+        symbolOf(checker, left)?.valueDeclaration === declaration,
+    )
+    .map(({ right }) => right)
 
 /** What a function returns, as its own statements say. */
 export const returnsOf = (fn: ts.FunctionLikeDeclaration) => {

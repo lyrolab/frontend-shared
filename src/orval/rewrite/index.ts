@@ -6,9 +6,9 @@ import { createAnswers, type Names } from "./answers.js"
 import { handlerFiles, readClient } from "./client.js"
 import { applyEdits, stands, unitAt, type Edit, type Unit } from "./edits.js"
 import { Fixtures } from "./fixtures.js"
-import { mswName, rewriteHandlers, TESTING } from "./handlers.js"
+import { rewriteHandlers, TESTING } from "./handlers.js"
 import { openProject } from "./project.js"
-import { findNodes } from "./syntax.js"
+import { findHandlers, findNodes } from "./syntax.js"
 
 export interface RewriteOptions {
   /** The front end's folder, which holds its `tsconfig.json`. */
@@ -61,13 +61,6 @@ const UNUSED = new Set([6133, 6192, 6196, 6198])
 const errorText = ({ messageText }: ts.Diagnostic) =>
   ts.flattenDiagnosticMessageText(messageText, "\n")
 
-/** The end of a chain of reasons, which names the field at fault. */
-const errorReason = ({ messageText }: ts.Diagnostic) => {
-  let reason = messageText
-  while (typeof reason !== "string" && reason.next?.[0]) reason = reason.next[0]
-  return typeof reason === "string" ? reason : reason.messageText
-}
-
 const errorsOf = (program: ts.Program, file: string) => {
   const source = program.getSourceFile(file)
   return [
@@ -76,31 +69,28 @@ const errorsOf = (program: ts.Program, file: string) => {
   ].filter(({ code }) => !UNUSED.has(code))
 }
 
-/** Removes the imports a rewritten file no longer uses, leaving aside those it never did. */
-const dropUnused = (file: string, before: ts.SourceFile, text: string) => {
-  const isName = (node: ts.Node): node is ts.Identifier =>
-    ts.isIdentifier(node) && !ts.isImportSpecifier(node.parent)
-  const namesOf = (source: ts.SourceFile) =>
-    new Set(findNodes(source, isName).map((node) => node.text))
-  const after = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-  const [used, known] = [namesOf(after), namesOf(before)]
-  let result = text
-  for (const statement of after.statements
-    .filter(ts.isImportDeclaration)
-    .toReversed()) {
-    const named = statement.importClause?.namedBindings
-    if (!named || !ts.isNamedImports(named)) continue
-    const kept = named.elements.filter(
-      ({ name }) => used.has(name.text) || !known.has(name.text),
-    )
-    if (kept.length === named.elements.length) continue
-    const isGone = kept.length === 0 && !statement.importClause?.name
-    result = isGone
-      ? result.slice(0, statement.getStart()) +
-        result.slice(statement.getEnd()).replace(/^\r?\n/, "")
-      : `${result.slice(0, named.getStart())}{ ${kept.map((one) => one.getText()).join(", ")} }${result.slice(named.getEnd())}`
-  }
-  return result
+const writeDraft = (project: ReturnType<typeof openProject>, draft: Draft) => {
+  const { file, source, edits, imports } = draft
+  const byFile = new Map<string, Set<string>>()
+  for (const { name, alias, file: from, unit } of imports)
+    if (stands(unit))
+      byFile.set(
+        from,
+        (byFile.get(from) ?? new Set()).add(
+          name === alias ? name : `${name} as ${alias}`,
+        ),
+      )
+  const lines = [...byFile].map(([from, specifiers]) => {
+    const specifier = from === TESTING ? from : project.specifier(file, from)
+    return `\nimport { ${[...specifiers].join(", ")} } from "${specifier}"`
+  })
+  const at = source.statements.findLast(ts.isImportDeclaration)?.getEnd() ?? 0
+  if (at === 0) lines.push("\n")
+  const unit: Unit = { at, what: IMPORTS }
+  return applyEdits(source.text, [
+    ...edits,
+    ...(lines.length ? [{ start: at, end: at, parts: lines, unit }] : []),
+  ])
 }
 
 /** Rewrites handwritten MSW handlers as calls of the generated ones. It writes nothing itself. */
@@ -127,7 +117,8 @@ export const rewrite = ({
   const startDraft = (file: string): Draft | undefined => {
     const source = program.getSourceFile(file)
     if (!source) throw new Error(`${file} is not in the project`)
-    if (!mswName(source, "http")) return undefined
+    const calls = findHandlers(checker, source)
+    if (calls.length === 0) return undefined
     const draft: Draft = {
       file,
       source,
@@ -150,15 +141,17 @@ export const rewrite = ({
         return alias
       },
     }
-    const shared = { checker, source, names, edits: draft.edits }
+    const shared = { checker, names, edits: draft.edits }
     const moveAnswer = createAnswers({
       ...shared,
+      source,
       client,
       fixtures,
       units: draft.answers,
     })
     rewriteHandlers({
       ...shared,
+      calls,
       handlers,
       bases,
       moveAnswer,
@@ -167,38 +160,21 @@ export const rewrite = ({
     return draft
   }
 
-  const write = (draft: Draft) => {
-    const { file, source, edits, imports } = draft
-    const byFile = new Map<string, Set<string>>()
-    for (const { name, alias, file: from, unit } of imports)
-      if (stands(unit))
-        byFile.set(
-          from,
-          (byFile.get(from) ?? new Set()).add(
-            name === alias ? name : `${name} as ${alias}`,
-          ),
-        )
-    const lines = [...byFile].map(([from, specifiers]) => {
-      const specifier = from === TESTING ? from : project.specifier(file, from)
-      return `\nimport { ${[...specifiers].join(", ")} } from "${specifier}"`
-    })
-    const at = source.statements.findLast(ts.isImportDeclaration)!.getEnd()
-    const unit: Unit = { at, what: IMPORTS }
-    return applyEdits(source.text, [
-      ...edits,
-      ...(lines.length ? [{ start: at, end: at, parts: lines, unit }] : []),
-    ])
-  }
-
-  const drafts = (files ?? project.files)
-    .filter(
-      (file) => !file.startsWith(client) && !file.startsWith(fixtureFolder),
-    )
-    .flatMap((file) => startDraft(file) ?? [])
+  const startDrafts = () =>
+    (files ?? project.files)
+      .filter(
+        (file) => !file.startsWith(client) && !file.startsWith(fixtureFolder),
+      )
+      .flatMap((file) => startDraft(file) ?? [])
+  // The first time finds the answers that fixtures are written from, wherever they are.
+  startDrafts()
+  const drafts = startDrafts()
 
   // What no longer compiles goes back to what it was, until the rest does.
   for (let changed = drafts; changed.length > 0;) {
-    const written = new Map(drafts.map((draft) => [draft, write(draft)]))
+    const written = new Map(
+      drafts.map((draft) => [draft, writeDraft(project, draft)]),
+    )
     const next = project.compile(
       new Map([
         ...fixtures.written,
@@ -229,7 +205,7 @@ export const rewrite = ({
             ? [unit]
             : (answers.some(stands) ? answers : units).filter(stands)
         for (const one of refused)
-          one.refused ??= `it would no longer compile: ${errorReason(error)}`
+          one.refused ??= `it would no longer compile: ${errorText(error).split("\n").at(-1)?.trim()}`
         hasChanged ||= refused.length > 0
       }
       return hasChanged
@@ -239,9 +215,9 @@ export const rewrite = ({
   const result: RewriteResult = { files: new Map(), found: [] }
   for (const draft of drafts) {
     const { file, source, imports } = draft
-    const { text } = write(draft)
+    const { text } = writeDraft(project, draft)
     if (text !== source.text)
-      result.files.set(file, dropUnused(file, source, text))
+      result.files.set(file, project.withoutUnusedImports(file))
     for (const { file: from, unit } of imports) {
       const fixture = fixtures.written.get(from)
       if (fixture && stands(unit)) result.files.set(from, fixture)

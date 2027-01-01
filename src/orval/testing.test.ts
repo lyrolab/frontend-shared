@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { http, HttpResponse } from "msw"
 import { setupServer } from "msw/node"
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest"
 
 import { checkAnswers } from "./contract.js"
 import { networkFailure, respond, respondWith, withParams } from "./testing.js"
@@ -45,7 +45,7 @@ const at = "http://app.test/api/notes/1"
 
 it("answers what a handler refuses, and fails as a network does", async () => {
   server.use(
-    http.get(at, respond(404, { title: "Gone" }), { once: true }),
+    http.get(at, respond(404, { title: "Gone", status: 404 }), { once: true }),
     http.get(at, respond(304, undefined, { headers: { ETag: "1" } }), {
       once: true,
     }),
@@ -59,7 +59,7 @@ it("answers what a handler refuses, and fails as a network does", async () => {
   const refused = await fetch(at)
   expect(refused.status).toBe(404)
   expect(refused.headers.get("Content-Type")).toBe("application/json")
-  expect(await refused.json()).toEqual({ title: "Gone" })
+  expect(await refused.json()).toEqual({ title: "Gone", status: 404 })
   const unchanged = await fetch(at)
   expect([unchanged.status, unchanged.headers.get("ETag")]).toEqual([304, "1"])
   expect((await fetch(at)).status).toBe(409)
@@ -102,7 +102,11 @@ it("refuses the answers that no description gives", async () => {
   await answer("/api/notes/1", () => HttpResponse.json("a note"))
   await answer("/api/devices", () => HttpResponse.json(3))
   await answer("/api/notes/1", respond(404, { title: "Gone" }))
-  await answer("/api/notes/1", respond(410, { title: "Gone", status: 410 }))
+  const problem = { "Content-Type": "application/problem+json" }
+  await answer(
+    "/api/notes/1",
+    respond(410, { title: "Gone", status: 410 }, { headers: problem }),
+  )
   await answer("/api/notes/1", respond(503))
   await answer("/api/notes/1", networkFailure)
   await answer("/elsewhere", () => HttpResponse.json({}))
@@ -114,10 +118,32 @@ it("refuses the answers that no description gives", async () => {
   await expect(check()).rejects.toThrow(
     [
       "Mocked answers the API never gives:",
-      "- GET /notes/{noteId}: must be string",
-      "- GET /notes/{noteId} never answers 409 in the API",
-      "- GET /unknown is not in the API",
+      "- GET /api/notes/1, 200: GET /notes/{noteId}: must be string",
+      "- GET /api/notes/1, 409: GET /notes/{noteId} never answers 409 in the API",
+      "- GET /api/unknown, 200: GET /unknown is not in the API",
     ].join("\n"),
   )
+  await check()
+})
+
+it("leaves an answer that comes late out of the next test", async () => {
+  const check = checkAnswers(server, {
+    contract: describeApi("late.json", "/notes/{noteId}", "string"),
+  })
+  let release = () => {}
+  const wait = new Promise<void>((resolve) => (release = resolve))
+  const asked = vi.fn()
+  server.use(
+    http.get(at, async () => {
+      asked()
+      await wait
+      return HttpResponse.json({ wrong: true })
+    }),
+  )
+  const late = fetch(at)
+  await vi.waitFor(() => expect(asked).toHaveBeenCalled())
+  await check()
+  release()
+  await late
   await check()
 })

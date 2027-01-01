@@ -1,10 +1,17 @@
 import ts from "typescript"
 
 import type { Generated } from "./client.js"
-import { symbolOf, unwrap } from "./syntax.js"
+import { assignedTo, symbolOf, unwrap } from "./syntax.js"
 
 /** An address in pieces: what is known of it, and the expressions that fill the rest. */
 type Piece = string | ts.Expression
+
+/** The address of a handler, where a hole such as `\0 0\0` stands for an expression. */
+interface Address {
+  node: ts.Expression
+  pattern: string
+  expressions: ts.Expression[]
+}
 
 /** What a constant, or a property of one, was written as. */
 const initializerOf = (checker: ts.TypeChecker, node: ts.Expression) => {
@@ -59,28 +66,25 @@ const isId = (node: ts.Expression) =>
 const rootOf = (node: ts.Expression): ts.Expression =>
   ts.isPropertyAccessExpression(node) ? rootOf(unwrap(node.expression)) : node
 
-/** Whether a name means the same where the handler is written as where the address is. */
-const isInScope = (
+/** Whether a name means the same in a handler as in the address it was given. */
+const meansTheSame = (
   checker: ts.TypeChecker,
   node: ts.Expression,
-  at: ts.Node,
+  address: ts.Expression,
 ) => {
+  if (ts.findAncestor(node, (parent) => parent === address)) return true
   const root = rootOf(node)
-  // An exported constant has a symbol in its file and another outside.
-  const same = (symbol: ts.Symbol | undefined) =>
-    symbol && checker.getExportSymbolOfSymbol(symbol)
-  const meant = same(symbolOf(checker, root))
-  return checker
-    .getSymbolsInScope(at, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-    .some(
-      (symbol) =>
-        symbol.name === root.getText() &&
-        same(
-          symbol.flags & ts.SymbolFlags.Alias
-            ? checker.getAliasedSymbol(symbol)
-            : symbol,
-        ) === meant,
-    )
+  const declaration = symbolOf(checker, root)?.valueDeclaration
+  const isFixed =
+    declaration && ts.isParameter(declaration)
+      ? assignedTo(checker, declaration).length === 0
+      : initializerOf(checker, root) !== undefined
+  return (
+    isFixed &&
+    checker
+      .getSymbolsInScope(address, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
+      .includes(checker.getSymbolAtLocation(root)!)
+  )
 }
 
 /** What fills one parameter of the address: a name of the test's, or a code expression. */
@@ -116,23 +120,72 @@ const fits = (segments: Segment[], handler: Generated): Match | undefined => {
   return { handler, params, renamed }
 }
 
-/** Finds the generated handler of an address, or says why there is none. */
-export const matchAddress = (
+export const readAddress = (
   checker: ts.TypeChecker,
-  method: string,
-  address: ts.Expression,
-  { handlers, bases }: { handlers: Generated[]; bases: string[] },
-): Match | string => {
+  node: ts.Expression,
+): Address => {
   const expressions: ts.Expression[] = []
-  const pattern = readPieces(checker, address)
+  const pattern = readPieces(checker, node)
     .map((piece) =>
       typeof piece === "string" ? piece : `\0${expressions.push(piece) - 1}\0`,
     )
     .join("")
-  const shown = pattern.replace(
-    /\0(\d+)\0/g,
+  return { node, pattern, expressions }
+}
+
+const HOLE = /\0(\d+)\0/g
+
+const show = (pattern: string, { expressions }: Address) =>
+  pattern.replace(
+    HOLE,
     (_, index: string) => `\${${expressions[Number(index)]!.getText()}}`,
   )
+
+/** Whether a generated handler, which answers any host and prefix, could take the calls of another. */
+export const wouldCatch = (
+  { path }: Generated,
+  own: Address,
+  other: Address,
+) => {
+  const described = path.slice(1).split("/").toReversed()
+  const prefixOf = (address: Address) =>
+    show(
+      address.pattern.split("/").slice(0, -described.length).join("/"),
+      address,
+    )
+  const [prefix, otherPrefix] = [prefixOf(own), prefixOf(other)]
+  if (prefix === "*" || prefix === otherPrefix) return false
+  // Within one API, no id is a word of its addresses.
+  const isSameApi = otherPrefix.startsWith(`${prefix}/`)
+  const segments = other.pattern.split("/").toReversed()
+  for (const [index, expected] of described.entries()) {
+    const segment = segments[index]
+    if (segment === undefined) return false
+    const holes = [...segment.matchAll(HOLE)].map(
+      ([, hole]) => other.expressions[Number(hole)]!,
+    )
+    // What is not one plain segment can stand for the whole rest.
+    if (/[?*()+]/.test(segment) || !holes.every(isId)) return true
+    const isKnown = holes.length === 0 && !segment.startsWith(":")
+    if (
+      !expected.startsWith(":") &&
+      segment !== expected &&
+      (isKnown || isSameApi)
+    )
+      return false
+  }
+  return true
+}
+
+/** Finds the generated handler of an address, or says why there is none. */
+export const matchAddress = (
+  checker: ts.TypeChecker,
+  method: string,
+  address: Address,
+  { handlers, bases }: { handlers: Generated[]; bases: string[] },
+): Match | string => {
+  const { node, pattern, expressions } = address
+  const shown = show(pattern, address)
   const base = bases
     .toSorted((a, b) => b.length - a.length)
     .find((known) =>
@@ -157,15 +210,11 @@ export const matchAddress = (
     const code = expression.getText()
     if (!isId(expression))
       return `\`${shown}\` holds \`${code}\`, whose value is unknown`
-    if (!isInScope(checker, expression, address)) {
-      const written = initializerOf(checker, expression)
-      if (written && ts.isStringLiteralLike(written)) {
-        segments.push({ text: written.text })
-        continue
-      }
-      return `\`${shown}\` holds \`${code}\`, which this file does not know`
-    }
-    segments.push({ code })
+    const written = initializerOf(checker, expression)
+    if (meansTheSame(checker, expression, node)) segments.push({ code })
+    else if (written && ts.isStringLiteralLike(written))
+      segments.push({ text: written.text })
+    else return `\`${shown}\` holds \`${code}\`, which comes from elsewhere`
   }
 
   const matches = handlers

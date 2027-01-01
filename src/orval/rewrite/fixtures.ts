@@ -11,18 +11,26 @@ export interface Fixture {
   fields: Map<string, string | undefined> | undefined
 }
 
-/** The file's own text for a value as plain as a string or a number. */
-export const plainValue = (node: ts.Expression): string | undefined =>
-  ts.isStringLiteral(node) ||
-  ts.isNumericLiteral(node) ||
-  [
-    ts.SyntaxKind.TrueKeyword,
-    ts.SyntaxKind.FalseKeyword,
-    ts.SyntaxKind.NullKeyword,
-  ].includes(node.kind) ||
-  (ts.isArrayLiteralExpression(node) && node.elements.length === 0)
-    ? node.getText()
-    : undefined
+/** The file's own text for a value written out in full, which means the same anywhere. */
+export const plainValue = (node: ts.Expression): string | undefined => {
+  const isPlain = (value: ts.Expression): boolean =>
+    ts.isStringLiteralLike(value) ||
+    ts.isNumericLiteral(value) ||
+    [
+      ts.SyntaxKind.TrueKeyword,
+      ts.SyntaxKind.FalseKeyword,
+      ts.SyntaxKind.NullKeyword,
+    ].includes(value.kind) ||
+    (ts.isArrayLiteralExpression(value) && value.elements.every(isPlain)) ||
+    (ts.isObjectLiteralExpression(value) &&
+      value.properties.every(
+        (property) =>
+          ts.isPropertyAssignment(property) &&
+          !ts.isComputedPropertyName(property.name) &&
+          isPlain(property.initializer),
+      ))
+  return isPlain(node) ? node.getText() : undefined
+}
 
 /** What `(overrides) => ({ …, ...overrides })` gives by itself; nothing for another shape. */
 const readFields = (fn: ts.Node) => {
@@ -77,20 +85,17 @@ export class Fixtures {
       true,
     )
     for (const statement of source.statements) {
-      const isExported =
-        ts.canHaveModifiers(statement) &&
-        ts
-          .getModifiers(statement)
-          ?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword)
-      if (!isExported) continue
       const declaration = ts.isVariableStatement(statement)
-        ? statement.declarationList.declarations[0]
+        ? statement.declarationList.declarations[0]!
         : statement
-      if (!declaration) continue
       const fn = ts.isVariableDeclaration(declaration)
         ? declaration.initializer
         : declaration
-      if (!fn || (!ts.isArrowFunction(fn) && !ts.isFunctionDeclaration(fn)))
+      if (
+        !fn ||
+        (!ts.isArrowFunction(fn) && !ts.isFunctionDeclaration(fn)) ||
+        !statement.getText().startsWith("export ")
+      )
         continue
       const model = fn.type?.getText()
       const [overrides, more] = fn.parameters
@@ -103,67 +108,38 @@ export class Fixtures {
     }
   }
 
-  /** The fixture of a model, written from the fields of its first answer when there is none. */
+  /**
+   * The fixture of a model. When there is none, it is written from an answer
+   * that gives every field in full. Says why it cannot be.
+   */
   get(
     model: string,
-    fields: { name: string; type: ts.Type }[],
-    seeds: Map<string, string>,
-    checker: ts.TypeChecker,
-  ): Fixture {
+    required: string[],
+    given: Map<string, string>,
+  ): Fixture | string {
     const known = this.known.get(model)
     if (known) return known
+    const unknown = required.filter((field) => !given.has(field))
+    if (unknown.length > 0)
+      return `${model} has no fixture, and this answer does not write out ${unknown.map((field) => `\`${field}\``).join(", ")}`
     const name = lowerFirst(model.replace(/(Response)?Dto$|Response$/, ""))
-    const defaults = new Map<string, string>(
-      fields.map(
-        ({ name: field, type }) =>
-          [
-            field,
-            seeds.get(field) ?? this.plainest(field, type, checker),
-          ] as const,
-      ),
-    )
     const file = join(this.folder, `${name}.ts`)
-    const fixture = { name, file, fields: defaults }
+    if (existsSync(file) || this.written.has(file))
+      return `${model} has no fixture, and \`${name}.ts\` holds something else`
+    const fields = new Map(
+      required.map((field) => [field, given.get(field)!] as const),
+    )
+    const fixture = { name, file, fields }
     this.known.set(model, fixture)
     this.written.set(
       file,
       `import type { ${model} } from "${this.modelSpecifier}"
 
 export const ${name} = (overrides: Partial<${model}> = {}): ${model} => ({
-${[...defaults].map(([field, value]) => `  ${codeKey(field)}: ${value},\n`).join("")}  ...overrides,
+${[...fields].map(([field, value]) => `  ${codeKey(field)}: ${value},\n`).join("")}  ...overrides,
 })
 `,
     )
     return fixture
-  }
-
-  /** The simplest value of a type. */
-  private plainest(
-    field: string,
-    type: ts.Type,
-    checker: ts.TypeChecker,
-  ): string {
-    const types = type.isUnion() ? type.types : [type]
-    const has = (flag: ts.TypeFlags) => types.some((one) => one.flags & flag)
-    if (has(ts.TypeFlags.Null)) return "null"
-    if (has(ts.TypeFlags.BooleanLike)) return "false"
-    const literal = types.find(
-      (one) => one.isStringLiteral() || one.isNumberLiteral(),
-    ) as ts.LiteralType | undefined
-    if (literal) return JSON.stringify(literal.value)
-    if (has(ts.TypeFlags.NumberLike)) return "0"
-    if (has(ts.TypeFlags.StringLike))
-      return JSON.stringify(
-        /(At|Date)$/.test(field) ? "2026-01-01T00:00:00.000Z" : field,
-      )
-    if (checker.isArrayType(types[0]!)) return "[]"
-    const nested = types[0]!.getProperties()
-    return `{ ${nested
-      .filter(({ flags }) => !(flags & ts.SymbolFlags.Optional))
-      .map(
-        (property) =>
-          `${codeKey(property.name)}: ${this.plainest(property.name, checker.getTypeOfSymbol(property), checker)}`,
-      )
-      .join(", ")} }`
   }
 }

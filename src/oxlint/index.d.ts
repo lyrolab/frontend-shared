@@ -14,7 +14,7 @@ export interface OrvalRulesOptions {
   oldClient?: string | string[]
   /** The folder of fake data, the one place that writes an answer. Default: `fixtures`. */
   fixtures?: string
-  /** Globs of the files the rules apply to, while a project turns them on. Default: every file. */
+  /** Globs of the files under the rules about answers, while a project turns them on. Default: every file. */
   folders?: string[]
 }
 

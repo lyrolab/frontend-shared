@@ -1,4 +1,4 @@
-/** What the lint rules ask of a syntax tree: names behind imports, and values behind names. */
+/** What the lint rules ask of a syntax tree. */
 
 const WRAPPERS = new Set([
   "TSAsExpression",
@@ -40,7 +40,7 @@ export const specifierName = (node) => node.name ?? node.value
 export const memberName = (node) =>
   node.computed ? textOf(node.property) : node.property.name
 
-export const variableOf = (context, node) => {
+const variableOf = (context, node) => {
   for (
     let scope = context.sourceCode.getScope(node);
     scope;
@@ -68,45 +68,15 @@ export const importOf = (context, node) => {
   }
 }
 
-/** The name a module gives to what an expression reads, whatever this file calls it. */
-export const importedName = (context, expression) => {
+/** Where a file takes a value: `{ source, name }`, for `name` or `module.name`. */
+export const originOf = (context, expression) => {
   const node = unwrap(expression)
-  if (node?.type === "MemberExpression") return memberName(node)
-  if (node?.type !== "Identifier") return undefined
-  const found = importOf(context, node)
-  if (found) return found.name
-  const definition = variableOf(context, node)?.defs[0]
-  if (definition?.type !== "Variable") return undefined
-  const { id, init } = definition.node
-  if (id.type === "Identifier") return importedName(context, init)
-  // `const { getNoteMockHandler: handler } = handlers`
-  const property = id.properties?.find(
-    ({ value }) => (value?.left ?? value)?.name === node.name,
-  )
-  return property && specifierName(property.key)
-}
-
-/** Every value a variable of this file is given. */
-export const valuesOf = (context, node) => {
-  const variable = variableOf(context, node)
-  const definition = variable?.defs[0]
-  if (!definition) return []
-  if (definition.type === "FunctionName") return [definition.node]
-  if (
-    definition.type !== "Variable" ||
-    definition.node.id.type !== "Identifier"
-  )
-    return []
-  const assigned = variable.references
-    .map(({ identifier }) => identifier.parent)
-    .filter(
-      (parent) =>
-        parent?.type === "AssignmentExpression" &&
-        parent.left.type === "Identifier" &&
-        parent.left.name === node.name,
-    )
-    .map(({ right }) => right)
-  return [definition.node.init, ...assigned].filter(Boolean)
+  if (node?.type === "Identifier") return importOf(context, node)
+  const object = node?.type === "MemberExpression" && unwrap(node.object)
+  const found = object?.type === "Identifier" && importOf(context, object)
+  return found?.name === "*"
+    ? { source: found.source, name: memberName(node) }
+    : undefined
 }
 
 /** What a function returns, leaving aside the functions inside it. */

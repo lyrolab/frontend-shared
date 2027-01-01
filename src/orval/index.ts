@@ -4,6 +4,11 @@ import { basename, dirname, join, relative, resolve } from "node:path"
 
 import { findDescription } from "./description.js"
 
+type ClientBuilder = Extract<
+  OutputOptions["client"],
+  (...args: never) => unknown
+>
+
 export interface LyrolabOrvalOptions {
   /** The API's description. Default: `openapi.json` in the back-end package. */
   input?: string
@@ -11,31 +16,6 @@ export interface LyrolabOrvalOptions {
   output?: string
   /** Orval's own options, over the preset's. */
   override?: OutputOptions["override"]
-}
-
-const RUNTIME = "@lyrolab/frontend-shared/orval/request"
-
-const CREATED = /export\s+const\s+(\w+)\s*(?::[^=]+)?=\s*(?:\w+\.)?create\(/g
-
-/** How a file gives its axios instance: by default, or as the one instance it creates and names. */
-const importInstance = (file: string, from: string) => {
-  if (!existsSync(file))
-    throw new Error(
-      `${file} does not exist. Pass the file that exports the axios instance.`,
-    )
-  const source = readFileSync(file, "utf8")
-  const path = relative(dirname(from), file)
-    .replaceAll("\\", "/")
-    .replace(/\.[mc]?tsx?$/, "")
-  const specifier = path.startsWith(".") ? path : `./${path}`
-  if (/export\s+default\b|\bas\s+default\b/.test(source))
-    return `import instance from "${specifier}"`
-  const names = [...source.matchAll(CREATED)].map(([, name]) => name)
-  if (names.length !== 1)
-    throw new Error(
-      `${file} names ${names.length || "no"} axios instances. Export the one of this API by default.`,
-    )
-  return `import { ${names[0]} as instance } from "${specifier}"`
 }
 
 // Orval reads this file to learn the options of a call, so it spells them out.
@@ -47,9 +27,9 @@ import type { AxiosError, AxiosRequestConfig } from "axios"
 import {
   createRequest,
   type RequestOptions,
-} from "${RUNTIME}"
+} from "@lyrolab/frontend-shared/orval/request"
 
-${instance}
+import instance from "${instance}"
 
 const send = createRequest(instance)
 
@@ -61,15 +41,53 @@ export const request = <T>(
 export type ErrorType<T> = AxiosError<T>
 `
 
+/** The options of a query, as Orval writes them. */
+const QUERY_OPTIONS =
+  /(\bquery\??:[^;]*?\brequest\?: SecondParameter<typeof request>\s*\})/g
+
+/** Two identities would share the answer kept under the address, so each one names its own key. */
+const KEY_FOR_IDENTITY =
+  "({ request?: { identity?: never } } | { query: { queryKey: QueryKey } })"
+
+const reactQuery: ClientBuilder = (clients) => {
+  const builder = clients["react-query"]
+  return {
+    ...builder,
+    client: async (...operation) => {
+      const made = await builder.client(...operation)
+      const count = (pattern: RegExp) =>
+        made.implementation.match(pattern)?.length ?? 0
+      const mutations = count(/\bmutation\?:/g)
+      if (count(/\brequest\?:/g) !== count(QUERY_OPTIONS) + mutations)
+        throw new Error(
+          "This version of Orval writes the options of a query otherwise: the preset does not know it yet.",
+        )
+      const implementation = made.implementation.replace(
+        QUERY_OPTIONS,
+        `$1 & ${KEY_FOR_IDENTITY}`,
+      )
+      return { ...made, implementation }
+    },
+  }
+}
+
 const writeIfNew = (file: string, content: string) => {
   if (existsSync(file) && readFileSync(file, "utf8") === content) return
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, content)
 }
 
+/** How a file imports another. */
+const specifierFrom = (from: string, file: string) => {
+  const path = relative(dirname(from), file)
+    .replaceAll("\\", "/")
+    .replace(/\.[mc]?tsx?$/, "")
+  return path.startsWith(".") ? path : `./${path}`
+}
+
 /**
  * The Orval configuration of an app: React Query hooks that return the answer's data, called through
- * the axios instance that `http` exports, one folder per API tag, and MSW handlers that say nothing
+ * the axios instance that `http` exports by default, one folder per API tag, and MSW handlers that say nothing
  * by themselves. Paths start from the folder of the command.
  */
 export const lyrolabOrval =
@@ -80,7 +98,7 @@ export const lyrolabOrval =
   () => {
     const folder = resolve(output)
     const mutator = join(folder, "request.ts")
-    writeIfNew(mutator, requestSource(importInstance(resolve(http), mutator)))
+    writeIfNew(mutator, requestSource(specifierFrom(mutator, resolve(http))))
     return {
       api: {
         input: input ? resolve(input) : findDescription(process.cwd()),
@@ -88,7 +106,7 @@ export const lyrolabOrval =
           target: join(folder, "index.ts"),
           schemas: join(folder, "model"),
           mode: "tags-split",
-          client: "react-query",
+          client: reactQuery,
           httpClient: "axios",
           formatter: "oxfmt",
           clean: [`!**/${basename(mutator)}`],

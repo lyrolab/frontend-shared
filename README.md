@@ -437,11 +437,11 @@ export default lyrolabOrval("src/lib/http.ts")
 "scripts": {
   "api:generate": "orval",
   // In CI: fails when the committed client is not the description's.
-  "api:check": "orval && git add -N src/api/generated && git diff --exit-code src/api/generated"
+  "api:check": "lyro-orval check"
 }
 ```
 
-It reads the `openapi.json` committed in the back-end package (`packages/backend`, `apps/backend`, `backend`, `server`…) and writes `src/api/generated`, to commit as it is: a folder per API tag, with its calls, hooks and handlers, and `model/` for the types. It comes formatted, and the [lint rules](#lint-rules) leave it alone. The file of the axios instance exports it by default, or is the only `axios.create` it exports. Its base address is what comes before the paths of the description.
+It reads the `openapi.json` committed in the back-end package (`packages/backend`, `apps/backend`, `backend`, `server`…) and writes `src/api/generated`, to commit as it is: a folder per API tag, with its calls, hooks and handlers, and `model/` for the types. It comes formatted, and the [lint rules](#lint-rules) leave it alone. The file of the axios instance exports it by default. Its base address is what comes before the paths of the description.
 
 | Option     | Default                                | Purpose                                                                                |
 | ---------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -460,6 +460,8 @@ const payments = lyrolabOrval("src/lib/paymentsHttp.ts", {
 
 export default () => ({ app: app().api, payments: payments().api })
 ```
+
+`lyro-orval check` generates again and compares with the commit, so that an edited, missing or forgotten file fails. It takes the folders to look at when they are not `src/api/generated`: `lyro-orval check src/api/generated src/api/payments`.
 
 #### Calls
 
@@ -484,9 +486,9 @@ await notesControllerRecent({
 })
 ```
 
-- `identity` is a token, a function that gets one each time the call leaves, or `null` for nobody. It wins over the axios instance and its interceptors. Without it, the instance says who calls.
-- React Query keeps one answer per key, and the key is the address: two identities that read the same address need a `queryKey` each.
-- `null` sends no `Authorization` and no cookie to another origin. A browser always sends the cookies of the page's own origin.
+- `identity` is a token, a function that gets one each time the call leaves, or `null` for nobody. It wins over the axios instance and its interceptors, and starts from no credential of theirs: no `auth`, no `Cookie`. Without it, the instance says who calls.
+- React Query keeps one answer per key, and the key is the address. A query with an `identity` therefore needs its own `queryKey`, or it does not compile. Name the person in it, never the token.
+- With an identity, a browser sends no cookie to another origin, unless the call says `withCredentials`. A browser always sends the cookies of the page's own origin.
 
 #### Tests
 
@@ -507,18 +509,10 @@ export const note = (overrides: Partial<NoteDto> = {}): NoteDto => ({
 A test gives it to the handler of the operation. Nobody writes an address, a method or a status:
 
 ```tsx
-import {
-  nothing,
-  respond,
-  withParams,
-} from "@lyrolab/frontend-shared/orval/testing"
-
 it("says why it could not delete a note", async () => {
   server.use(
     getNotesControllerFindMockHandler(note({ title: "Call the bank" })),
-    getNotesControllerRemoveMockHandler(
-      respond(409, problem({ status: 409, code: "note_changed" })),
-    ),
+    getNotesControllerRemoveMockHandler(refusal(409, "note_changed")),
   )
   open()
   await user.click(await screen.findByRole("button", { name: "Delete" }))
@@ -528,7 +522,19 @@ it("says why it could not delete a note", async () => {
 })
 ```
 
-`note` and `problem` are fixtures. A handler also takes a function of the request, which returns the answer.
+`note` and `refusal` are fixtures. A handler also takes a function of the request, which returns the answer. `refusal` says once how the API refuses:
+
+```ts
+// fixtures/problem.ts
+import { respond } from "@lyrolab/frontend-shared/orval/testing"
+
+export const refusal = (status: number, code: string) =>
+  respond(status, problem({ status, code }), {
+    headers: { "Content-Type": "application/problem+json" },
+  })
+```
+
+These helpers come from `@lyrolab/frontend-shared/orval/testing`:
 
 | Helper                         | The handler…                                                                                             |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------- |
@@ -539,7 +545,7 @@ it("says why it could not delete a note", async () => {
 | `nothing`                      | answers a call that has no body, such as a 204.                                                          |
 | `withParams({ noteId }, …)`    | is for the calls whose address has these parameters. The others go to the handler given before this one. |
 
-The tests' server checks each answer against the description, with the rules of `lyro-screens`: an answer the API never gives fails the test that gave it. A refusal with a body needs one in the description, and a server error needs no description at all. `respond` sends a body that has a `title` and a `status` as `application/problem+json`, any other as `application/json`; its `headers` may say otherwise.
+The tests' server checks each answer against the description, with the rules of `lyro-screens`: an answer the API never gives fails the test that gave it. A refusal with a body needs one in the description, and a server error needs no description at all. `respond` sends `application/json`, unless its `headers` say otherwise. An answer that comes after its test ended is not the next test's.
 
 ```ts
 // test/server.ts
@@ -567,26 +573,35 @@ lyrolabFrontend({
 | `lyrolab/no-mocked-client`        | `vi.mock` of the client, of the axios instance, or of a module that reads the API through them |
 | `lyrolab/no-old-client`           | an import of `oldClient`                                                                       |
 
-They see through renamed imports, `import * as`, `import()` and re-exports. `fixtures/` is exempt from the first two: the handlers of another company's API are written there. Any other module may still be replaced with `vi.mock`.
+They see through renamed imports, `import * as`, `import()` and re-exports. They read what is written in place, not what a variable holds. `fixtures/` is exempt from the first two: the handlers of another company's API are written there. Any other module may still be replaced with `vi.mock`.
 
-| Option      | Default             | Purpose                                                                       |
-| ----------- | ------------------- | ----------------------------------------------------------------------------- |
-| `http`      | none                | The file of the axios instance.                                               |
-| `client`    | `src/api/generated` | The generated client, a folder or a package, or a list.                       |
-| `oldClient` | none                | The client the project leaves, a folder or a package, or a list.              |
-| `fixtures`  | `fixtures`          | The folder of fake data.                                                      |
-| `folders`   | every file          | Globs of the files under the rules, while a project turns them on bit by bit. |
+| Option      | Default             | Purpose                                                                                                                        |
+| ----------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `http`      | none                | The file of the axios instance.                                                                                                |
+| `client`    | `src/api/generated` | The generated client, a folder or a package, or a list.                                                                        |
+| `oldClient` | none                | The client the project leaves, a folder or a package, or a list.                                                               |
+| `fixtures`  | `fixtures`          | The folder of fake data.                                                                                                       |
+| `folders`   | every file          | Globs of the files under the first two rules, while a project turns them on bit by bit. The other two always cover every file. |
 
-The rules cover every file the linter reads. The `screens.ts` of a feature folder in another package are under those of that package's own configuration: give it the same `orval` option, with the client and the fixtures as paths from there (`../frontend/fixtures`) or as packages.
+The `screens.ts` of a feature folder in another package are under those of that package's own configuration: give it the same `orval` option, with the client and the fixtures as paths from there (`../frontend/fixtures`) or as packages.
 
 **A project with a past** starts with the list of what it does today:
 
 ```bash
-pnpm lyro-orval exceptions                      # writes lint-exceptions.json, to commit
-pnpm lyro-orval exceptions --since origin/main  # in CI: fails when a count went up
+pnpm lyro-orval exceptions  # writes lint-exceptions.json beside package.json, to commit
 ```
 
-It counts the errors of each file under each rule. The linter accepts that many, no more. It refuses fewer too, and the same command then lowers the list. The command never adds an exception to a list it finds. An empty list is the end: remove the file.
+```jsonc
+// package.json
+"scripts": {
+  // In CI: fails when a count went up.
+  "lint:exceptions": "lyro-orval exceptions --since origin/main"
+}
+```
+
+It counts the errors of each file under each rule. The linter accepts that many, no more. It refuses fewer too, and the same command then lowers the list. The command never adds an exception to a list it finds, and removes the file with the last one.
+
+The script in `package.json` is what says that a project has started: commit it together with the first list. From then on, a commit without a list has no exception, and a new list fails. A project has one list: the linter reads no other than the one beside the nearest `package.json`.
 
 #### Rewriting handlers
 
@@ -600,13 +615,15 @@ http.get("*/api/notes/:id", () =>
 getNotesControllerFindMockHandler(note({ id: "1", title: "Call the bank" }))
 ```
 
+It writes the fixture of a type when there is none, from the first answer that gives every field in full. It never invents a value, and never writes over a file.
+
 ```bash
 pnpm lyro-orval rewrite --dry-run               # what it would do
 pnpm lyro-orval rewrite test/notes.test.tsx     # these files; every file of the project by default
 pnpm lyro-orval rewrite --base https://api.test # what comes before the paths, /api by default
 ```
 
-An answer keeps every field that differs from the fixture's, and every value the test names again. The script compiles the result: what no longer does goes back to what it was. It leaves alone what it is unsure of, and lists it with the reason: an address it cannot read or that the API does not have, another status than the description's, headers, a handler that lets calls through, an answer that lacks a field.
+An answer keeps every field that differs from the fixture's, and every value the test names again. The script compiles the result: what no longer does goes back to what it was. It leaves alone what it is unsure of, and lists it with the reason: an address it cannot read or that the API does not have, another status than the description's, headers, a handler that lets calls through, an answer that lacks a field or has no fixture. A generated handler answers any host and prefix, so it also leaves one that could then take the calls of another handler of the file.
 
 Before running it, move the types the tests use to those of the new client (`@/api/generated/model`): an answer typed by the old client often does not fit the new one. After it, run the tests.
 

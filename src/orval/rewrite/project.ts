@@ -13,29 +13,36 @@ export const openProject = (folder: string, files: string[]) => {
     },
   })!
   const options = { ...config.options, noEmit: true }
-  const host = ts.createCompilerHost(options, true)
   const written = new Map<string, string>()
-  const parsed = new Map<string, { text: string; file: ts.SourceFile }>()
-  const { fileExists, readFile, getSourceFile } = host
-  host.fileExists = (file) => written.has(file) || fileExists(file)
-  const { directoryExists } = host
-  host.directoryExists = (path) =>
-    directoryExists?.(path) ||
-    [...written.keys()].some((file) => file.startsWith(`${path}/`))
-  host.readFile = (file) => written.get(file) ?? readFile(file)
-  host.getSourceFile = (file, languageVersion, ...rest) => {
-    const text = written.get(file)
-    const known = parsed.get(file)
-    if (known && (text === undefined || known.text === text)) return known.file
-    const source =
-      text === undefined
-        ? getSourceFile(file, languageVersion, ...rest)
-        : ts.createSourceFile(file, text, languageVersion, true)
-    if (source) parsed.set(file, { text: source.text, file: source })
-    return source
+  const textOf = (file: string) => written.get(file) ?? ts.sys.readFile(file)
+  const service = ts.createLanguageService({
+    getCompilationSettings: () => options,
+    getCurrentDirectory: () => dirname(configFile),
+    getDefaultLibFileName: ts.getDefaultLibFilePath,
+    getScriptFileNames: () => [
+      ...new Set([...config.fileNames, ...files, ...written.keys()]),
+    ],
+    // Only the files this script writes change, and their text tells.
+    getScriptVersion: (file) => written.get(file) ?? "",
+    getScriptSnapshot: (file) => {
+      const text = textOf(file)
+      return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text)
+    },
+    readFile: textOf,
+    fileExists: (file) => written.has(file) || ts.sys.fileExists(file),
+    directoryExists: (path) =>
+      ts.sys.directoryExists(path) ||
+      [...written.keys()].some((file) => file.startsWith(`${path}/`)),
+    getDirectories: ts.sys.getDirectories,
+    realpath: ts.sys.realpath,
+  })
+  /** The program once these files say this. */
+  const compile = (changes: ReadonlyMap<string, string> = new Map()) => {
+    written.clear()
+    for (const [file, text] of changes) written.set(file, text)
+    return service.getProgram()!
   }
 
-  let program: ts.Program | undefined
   const aliases = Object.entries(options.paths ?? {}).flatMap(
     ([alias, [target]]) =>
       alias.endsWith("/*") && target?.endsWith("/*")
@@ -47,19 +54,25 @@ export const openProject = (folder: string, files: string[]) => {
   )
   return {
     files: config.fileNames,
-    /** The program once these files say this. */
-    compile: (changes: ReadonlyMap<string, string> = new Map()) => {
-      written.clear()
-      for (const [file, text] of changes) written.set(file, text)
-      program = ts.createProgram({
-        rootNames: [
-          ...new Set([...config.fileNames, ...files, ...changes.keys()]),
-        ],
-        options,
-        host,
-        oldProgram: program,
-      })
-      return program
+    compile,
+    /** What a file of the last program says without its unused imports. */
+    withoutUnusedImports: (file: string) => {
+      const [changes] = service.organizeImports(
+        {
+          type: "file",
+          fileName: file,
+          mode: ts.OrganizeImportsMode.RemoveUnused,
+        },
+        ts.getDefaultFormatCodeSettings("\n"),
+        {},
+      )
+      return (changes?.textChanges ?? []).reduceRight(
+        (text, { span, newText }) =>
+          text.slice(0, span.start) +
+          newText +
+          text.slice(ts.textSpanEnd(span)),
+        textOf(file)!,
+      )
     },
     /** How one file imports another: by the project's alias, or from where it is. */
     specifier: (from: string, to: string) => {

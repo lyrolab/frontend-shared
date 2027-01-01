@@ -1,19 +1,11 @@
 import { execFileSync } from "node:child_process"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
+// The lint rules ship as they are: this is their path from src/ and from dist/.
+import { COUNTING, EXCEPTIONS_FILE } from "../../src/oxlint/exceptions.js"
+
 import { findCommand, runCommand } from "../e2e/command.js"
-
-/** The same names as in the lint rules, which ship as they are: src/oxlint/exceptions.js. */
-const FILE = "lint-exceptions.json"
-const COUNTING = "LYRO_ORVAL_COUNTING"
-
-const RULES = [
-  "no-handwritten-handlers",
-  "answers-from-fixtures",
-  "no-mocked-client",
-  "no-old-client",
-]
 
 /** How many reports of each rule each file keeps. */
 type Exceptions = Record<string, Record<string, number>>
@@ -25,8 +17,10 @@ const git = (folder: string, ...args: string[]) =>
     stdio: ["ignore", "pipe", "ignore"],
   })
 
-const sortedEntries = (counts: Record<string, number>) =>
-  Object.entries(counts).toSorted(([a], [b]) => (a < b ? -1 : 1))
+const sorted = <T>(record: Record<string, T>) =>
+  Object.fromEntries(
+    Object.entries(record).toSorted(([a], [b]) => (a < b ? -1 : 1)),
+  )
 
 /** What each file that moved since a commit was called then. */
 const renamesSince = (folder: string, commit: string) =>
@@ -40,26 +34,25 @@ const renamesSince = (folder: string, commit: string) =>
       }),
   )
 
-const growth = (
+/** Refuses a count above the one a file had, under the name it had then. */
+const refuseGrowth = (
+  folder: string,
+  commit: string,
   before: Exceptions,
   after: Exceptions,
-  renames: Map<string, string>,
-) =>
-  Object.entries(after).flatMap(([rule, counts]) =>
+) => {
+  const renames = renamesSince(folder, commit)
+  const grown = Object.entries(after).flatMap(([rule, counts]) =>
     Object.entries(counts).flatMap(([file, count]) => {
       const allowed =
         before[rule]?.[file] ?? before[rule]?.[renames.get(file) ?? ""] ?? 0
       return count > allowed
-        ? [`${file} has ${count} of lyrolab/${rule}, and may have ${allowed}`]
+        ? [`- ${file} has ${count} of lyrolab/${rule}, and may have ${allowed}`]
         : []
     }),
   )
-
-const refuseGrowth = (grown: string[]) => {
   if (grown.length > 0)
-    throw new Error(
-      `The list of exceptions only shrinks:\n${grown.map((line) => `- ${line}`).join("\n")}`,
-    )
+    throw new Error(`The list of exceptions only shrinks:\n${grown.join("\n")}`)
 }
 
 const countReports = async (folder: string): Promise<Exceptions> => {
@@ -74,55 +67,69 @@ const countReports = async (folder: string): Promise<Exceptions> => {
   }
   const counts: Exceptions = {}
   for (const { code: name, filename } of diagnostics) {
-    const rule = RULES.find((known) => name === `lyrolab(${known})`)
+    const rule = /^lyrolab\((?!restricted-syntax)(.+)\)$/.exec(name ?? "")?.[1]
     if (!rule) continue
     const files = (counts[rule] ??= {})
     files[filename] = (files[filename] ?? 0) + 1
   }
-  return Object.fromEntries(
-    RULES.filter((rule) => counts[rule]).map((rule) => [
-      rule,
-      Object.fromEntries(sortedEntries(counts[rule]!)),
-    ]),
+  return sorted(
+    Object.fromEntries(
+      Object.entries(counts).map(([rule, files]) => [rule, sorted(files)]),
+    ),
   )
 }
 
-const readList = (text: string) => JSON.parse(text) as Exceptions
+/** The script of `package.json` that says a project has started: from then on, no list means none. */
+const CHECK = "lyro-orval exceptions --since"
+
+const readIf = (read: () => string) => {
+  try {
+    return read()
+  } catch {
+    return undefined
+  }
+}
+
+/** The list as a commit has it, or nothing when the project had not started. */
+const listAt = (folder: string, commit: string): Exceptions | undefined => {
+  const show = (file: string) =>
+    readIf(() => git(folder, "show", `${commit}:./${file}`))
+  const list = show(EXCEPTIONS_FILE)
+  if (list !== undefined) return JSON.parse(list) as Exceptions
+  return show("package.json")?.includes(CHECK) ? {} : undefined
+}
+
+const listNow = (folder: string): Exceptions | undefined => {
+  const text = readIf(() => readFileSync(join(folder, EXCEPTIONS_FILE), "utf8"))
+  return text === undefined ? undefined : (JSON.parse(text) as Exceptions)
+}
 
 /** Writes the first list of exceptions, then only ever lowers it. */
 export const updateExceptions = async (folder: string): Promise<string> => {
-  const file = join(folder, FILE)
+  if (!existsSync(join(folder, "package.json")))
+    throw new Error("Run this beside the package.json of the front end.")
+  const before = listNow(folder) ?? listAt(folder, "HEAD")
   const counts = await countReports(folder)
-  if (existsSync(file))
-    refuseGrowth(
-      growth(
-        readList(readFileSync(file, "utf8")),
-        counts,
-        renamesSince(folder, "HEAD"),
-      ),
-    )
-  writeFileSync(file, `${JSON.stringify(counts, null, 2)}\n`)
+  if (before) refuseGrowth(folder, "HEAD", before, counts)
   const total = Object.values(counts)
     .flatMap((files) => Object.values(files))
     .reduce((sum, count) => sum + count, 0)
-  return `${FILE} holds ${total} exceptions`
+  const file = join(folder, EXCEPTIONS_FILE)
+  if (total === 0) rmSync(file, { force: true })
+  else writeFileSync(file, `${JSON.stringify(counts, null, 2)}\n`)
+  return total === 0
+    ? "No exception is left"
+    : `${EXCEPTIONS_FILE} holds ${total} exceptions`
 }
 
 /** Checks that no exception was added since a commit, by hand or otherwise. */
 export const checkExceptions = (folder: string, commit: string): string => {
+  if (!readFileSync(join(folder, "package.json"), "utf8").includes(CHECK))
+    throw new Error(`Call this from a script of package.json: "${CHECK} …"`)
+  const now = listNow(folder) ?? {}
   const base = git(folder, "merge-base", commit, "HEAD").trim()
-  let before: string
-  try {
-    before = git(folder, "show", `${base}:./${FILE}`)
-  } catch {
-    return `${FILE} is new since ${commit}`
-  }
-  refuseGrowth(
-    growth(
-      readList(before),
-      readList(readFileSync(join(folder, FILE), "utf8")),
-      renamesSince(folder, base),
-    ),
-  )
+  const before = listAt(folder, base)
+  if (!before) return `The list starts here: ${commit} has none`
+  refuseGrowth(folder, base, before, now)
   return `No exception was added since ${commit}`
 }

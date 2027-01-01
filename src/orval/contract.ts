@@ -1,14 +1,7 @@
+import type { SetupServer } from "msw/node"
+
 import { createContract } from "../screens/contract.js"
 import { findDescription } from "./description.js"
-
-interface Server {
-  events: {
-    on(
-      event: "response:mocked",
-      listener: (event: { request: Request; response: Response }) => void,
-    ): unknown
-  }
-}
 
 export interface CheckAnswersOptions {
   /** The API's descriptions. Default: `openapi.json` in the back-end package. */
@@ -22,18 +15,24 @@ export interface CheckAnswersOptions {
  * which throws on an answer the API never gives: `afterEach(checkAnswers(server))`.
  */
 export const checkAnswers = (
-  server: Server,
+  server: Pick<SetupServer, "events">,
   {
     contract = findDescription(process.cwd()),
     prefix = "/api",
   }: CheckAnswersOptions = {},
 ): (() => Promise<void>) => {
   const check = createContract(contract)
+  let requests = new Set<string>()
   let answers: Promise<string[]>[] = []
 
-  server.events.on("response:mocked", ({ request, response }) => {
+  server.events.on("request:start", ({ requestId }) => requests.add(requestId))
+  server.events.on("response:mocked", ({ requestId, request, response }) => {
+    // An answer that comes after its test is not the next one's.
+    if (!requests.has(requestId)) return
     // A network failure is not an answer.
     if (response.type === "error") return
+    const { method } = request
+    const { status } = response
     const { origin, pathname } = new URL(request.url)
     const address = prefix.includes("://") ? origin + pathname : pathname
     if (!address.startsWith(`${prefix}/`)) return
@@ -43,12 +42,12 @@ export const checkAnswers = (
         .arrayBuffer()
         .then((body) =>
           check({
-            method: request.method,
+            method,
             path: address.slice(prefix.length),
-            status: response.status,
+            status,
             type: response.headers.get("Content-Type"),
             body: Buffer.from(body),
-          }),
+          }).map((mismatch) => `${method} ${pathname}, ${status}: ${mismatch}`),
         ),
     )
   })
@@ -56,6 +55,7 @@ export const checkAnswers = (
   return async () => {
     const given = answers
     answers = []
+    requests = new Set()
     const mismatches = new Set((await Promise.all(given)).flat())
     if (mismatches.size > 0)
       throw new Error(

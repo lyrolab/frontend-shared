@@ -5,7 +5,10 @@ import { parseArgs } from "node:util"
 import { findCommand, runCommand } from "../e2e/command.js"
 import { checkExceptions, updateExceptions } from "./exceptions.js"
 
-const USAGE = `lyro-orval rewrite [files…]     Turn handwritten MSW handlers into calls of Orval's
+const USAGE = `lyro-orval check [folders…]      Generate the client again, and fail if it is not the committed one
+                                (default: src/api/generated)
+
+lyro-orval rewrite [files…]     Turn handwritten MSW handlers into calls of Orval's
   --base <address>              What comes before the API's paths in handlers (default: /api, and nothing)
   --client <folder>             The generated client (default: src/api/generated)
   --fixtures <folder>           The fake data (default: fixtures)
@@ -47,9 +50,7 @@ const rewriteFiles = async (args: string[]) => {
     const all = found.filter((one) => one.kind === kind)
     const done = all.filter(({ refused }) => refused === undefined)
     console.log(
-      kind === "handler"
-        ? `${done.length} of ${all.length} handlers rewritten`
-        : `${done.length} of ${all.length} answers moved to fixtures`,
+      `${done.length} of ${all.length} ${kind === "handler" ? "handlers rewritten" : "answers moved to fixtures"}`,
     )
   }
   if (values["dry-run"] || files.size === 0) return
@@ -64,7 +65,24 @@ const rewriteFiles = async (args: string[]) => {
   }
 }
 
+const checkClient = async (args: string[]) => {
+  const cwd = process.cwd()
+  const { positionals } = parseArgs({ args, allowPositionals: true })
+  const folders = positionals.length ? positionals : ["src/api/generated"]
+  const { code } = await runCommand([findCommand(cwd, "orval")], { cwd })
+  if (code !== 0) throw new Error("orval failed")
+  const { stdout } = await runCommand(
+    ["git", "status", "--porcelain", "--ignored", "--", ...folders],
+    { cwd, quiet: true },
+  )
+  if (stdout)
+    throw new Error(
+      `The committed client is not what Orval makes of the description:\n${stdout}Run orval, and commit what it writes.`,
+    )
+}
+
 const run = async ([command, ...args]: string[]) => {
+  if (command === "check") return checkClient(args)
   if (command === "rewrite") return rewriteFiles(args)
   if (command === "exceptions") {
     const { values } = parseArgs({

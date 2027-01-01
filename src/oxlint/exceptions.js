@@ -17,18 +17,16 @@ const readList = (file) => {
   return lists.get(file).list
 }
 
-/** The exceptions of a file, from the list in the nearest folder above it. */
+/** The exceptions of a file, from the list beside its project's `package.json`. */
 const allowedIn = (filename, rule) => {
-  for (let folder = dirname(filename); ; folder = dirname(folder)) {
-    const file = join(folder, EXCEPTIONS_FILE)
-    if (existsSync(file))
-      return (
-        readList(file)[rule]?.[
-          relative(folder, filename).replaceAll("\\", "/")
-        ] ?? 0
-      )
-    if (existsSync(join(folder, ".git")) || dirname(folder) === folder) return 0
+  let folder = dirname(filename)
+  while (!existsSync(join(folder, "package.json"))) {
+    if (dirname(folder) === folder) return 0
+    folder = dirname(folder)
   }
+  const file = join(folder, EXCEPTIONS_FILE)
+  const name = relative(folder, filename).replaceAll("\\", "/")
+  return existsSync(file) ? (readList(file)[rule]?.[name] ?? 0) : 0
 }
 
 /** Gives a rule its exceptions: it reports a file that has more than its list says, or fewer. */

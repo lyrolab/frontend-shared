@@ -31,6 +31,7 @@ const lint = (files, orval = ORVAL) => {
   const project = mkdtempSync(join(dir, "project-"))
   for (const [name, content] of Object.entries({
     "oxlint.config.mjs": `import preset from ${JSON.stringify(presetUrl)}\nexport default preset({ orval: ${JSON.stringify(orval)} })\n`,
+    "package.json": "{}",
     ...files,
   })) {
     mkdirSync(dirname(join(project, name)), { recursive: true })
@@ -127,23 +128,21 @@ test("answers-from-fixtures", () => {
       `${FIND} getNotesControllerFindMockHandler({ id: "1" })`,
       `import { getNotesControllerFindMockHandler as find } from ${GENERATED}; find({ id: "1" })`,
       `import * as notes from ${GENERATED}; notes.getNotesControllerFindMockHandler({ id: "1" })`,
-      `${FIND} const find = getNotesControllerFindMockHandler; find({ id: "1" })`,
-      `import * as notes from ${GENERATED}; const { getNotesControllerFindMockHandler: find } = notes; find({ id: "1" })`,
       `${FIND} getNotesControllerFindMockHandler({ id: "1" } as NoteDto)`,
       `${FIND} getNotesControllerFindMockHandler([{ id: "1" }] satisfies NoteDto[])`,
       `${FIND} getNotesControllerFindMockHandler(() => ({ id: "1" }))`,
       `${FIND} getNotesControllerFindMockHandler(async ({ request }) => { const body = await request.json(); if (body) return { id: body.id }; return note() })`,
-      `${FIND} const NOTE = { id: "1" }; getNotesControllerFindMockHandler(NOTE)`,
-      `${FIND} const NOTES = { first: { id: "1" } }; getNotesControllerFindMockHandler(NOTES.first)`,
-      `${FIND} const make = (id: string) => ({ id }); getNotesControllerFindMockHandler(make("1"))`,
-      `${FIND} function make(id: string) { return { id } }; getNotesControllerFindMockHandler(() => make("1"))`,
       `${FIND} getNotesControllerFindMockHandler(["1", "2"].map((id) => ({ id })))`,
-      `${FIND} ${FIXTURE} let current = note(); current = { ...current, id: "2" }; getNotesControllerFindMockHandler(() => current)`,
       `${FIND} ${FIXTURE} getNotesControllerFindMockHandler({ ...note(), title: "Milk" })`,
       `${FIND} ${FIXTURE} getNotesControllerFindMockHandler(Object.assign(note(), { title: "Milk" }))`,
       `import { respond } from "@lyrolab/frontend-shared/orval/testing"; ${FIND} getNotesControllerFindMockHandler(respond(202, { id: "1" }))`,
       `import { respond as answer } from "@lyrolab/frontend-shared/orval/testing"; ${FIND} getNotesControllerFindMockHandler(answer(202, { id: "1" }))`,
       `import { respondWith } from "@lyrolab/frontend-shared/orval/testing"; ${FIND} getNotesControllerFindMockHandler(respondWith(() => Response.json({ id: "1" })))`,
+      `import { respondWith } from "@lyrolab/frontend-shared/orval/testing"; ${FIND} getNotesControllerFindMockHandler(respondWith(() => new Response(JSON.stringify({ id: "1" }))))`,
+      `import { respond } from "@lyrolab/frontend-shared/orval/testing"; ${FIND} getNotesControllerFindMockHandler(respond(Response.json({ id: "1" })))`,
+      `import * as testing from "@lyrolab/frontend-shared/orval/testing"; ${FIND} getNotesControllerFindMockHandler(testing.respond(202, { id: "1" }))`,
+      `${FIND} getNotesControllerFindMockHandler(() => Promise.resolve({ id: "1" }))`,
+      `${FIND} getNotesControllerFindMockHandler(undefined)`,
       `import { getNotesMock } from ${GENERATED}; setupServer(...getNotesMock())`,
       `import { getNotesMock as every } from ${GENERATED}; setupServer(...every())`,
       `export { getNotesControllerFindMockHandler as find } from ${GENERATED}`,
@@ -161,6 +160,9 @@ test("answers-from-fixtures", () => {
       `import { respondWith } from "@lyrolab/frontend-shared/orval/testing"; import { problem } from "./problem"; ${FIND} getNotesControllerFindMockHandler(respondWith(() => problem(404)))`,
       `import { respondWith } from "@lyrolab/frontend-shared/orval/testing"; ${FIND} getNotesControllerFindMockHandler(respondWith(() => Response.json({ title: "Gone" }, { status: 404 })))`,
       `const getNotesMock = () => []; getNotesMock()`,
+      `import { socket } from "./socket"; socket.respond(202, { id: "1" })`,
+      `const respond = (status: number, body: object) => [status, body]; respond(202, { id: "1" })`,
+      `import { respond } from "./helpers"; respond(202, { id: "1" })`,
     ],
   })
 })
@@ -173,7 +175,6 @@ test("no-mocked-client", () => {
       `import * as vitest from "vitest"; vitest.vi.doMock("@/lib/http")`,
       `vi.mock(import("./data/queries/useNotes"), () => ({}))`,
       "vi.mock(`@/modules/notes/data/queries/useNotes`)",
-      `const { mock } = vi; mock("@/lib/http.ts")`,
       `vi.mock("axios")`,
       `vi.mock("@/clients/old")`,
       `vi.mock("@acme/old-client/notes")`,
@@ -187,6 +188,19 @@ test("no-mocked-client", () => {
       `import { NotesPage } from "@/data/queries/useNotes"; NotesPage.mock()`,
     ],
   })
+})
+
+test("a client outside the front end is found wherever it is imported from", () => {
+  const orval = { oldClient: "../old-client/src" }
+  const source = (path) =>
+    `import { NotesApi } from "${path}"; new NotesApi(); vi.mock("${path}")`
+  const rules = (path) =>
+    lint({ "src/notes/a.test.ts": source(path) }, orval).map(({ rule }) => rule)
+  assert.deepEqual(rules("../../../old-client/src/api").toSorted(), [
+    "no-mocked-client",
+    "no-old-client",
+  ])
+  assert.deepEqual(rules("../../old-client/src/api"), [])
 })
 
 test("no-old-client", () => {
@@ -207,29 +221,44 @@ test("no-old-client", () => {
   })
 })
 
-test("the rules skip the clients, and apply to the folders a project turned on", () => {
-  const bad = `import { http } from "msw"; http.get("*", () => {})`
+test("`folders` limits the rules about answers, and no other", () => {
+  const handler = `import { http } from "msw"; http.get("*", () => {})`
+  const mock = `vi.mock("@/lib/http")`
+  const old = `import { NotesApi } from "@/clients/old"; new NotesApi()`
   const files = {
-    "src/api/generated/notes.msw.ts": bad,
-    "src/clients/old/notes.ts": bad,
-    "src/notes/a.test.ts": bad,
-    "src/tags/a.test.ts": bad,
-    "fixtures/upload.ts": bad,
+    "src/api/generated/notes.msw.ts": handler,
+    "src/clients/old/notes.ts": handler,
+    "src/notes/a.test.ts": handler,
+    "src/tags/a.test.ts": handler,
+    "src/tags/b.test.ts": mock,
+    "src/tags/c.ts": old,
+    "fixtures/upload.ts": handler,
+    "fixtures/client.ts": `${mock}; ${old}`,
   }
-  assert.deepEqual(
-    lint(files, { ...ORVAL, folders: ["src/notes/**"] }).map(
-      ({ file }) => file,
-    ),
-    ["src/notes/a.test.ts"],
-  )
-  assert.deepEqual(lint(files, false), [])
-  assert.equal(lint({ "src/notes/fixtures/a.ts": bad }).length, 1)
-  assert.deepEqual(
-    lint(files, true)
-      .map(({ file }) => file)
-      .sort(),
-    ["src/clients/old/notes.ts", "src/notes/a.test.ts", "src/tags/a.test.ts"],
-  )
+  const found = (orval) =>
+    lint(files, orval)
+      .map(({ file, rule }) => `${file} ${rule}`)
+      .toSorted()
+  const everywhere = [
+    "fixtures/client.ts no-mocked-client",
+    "fixtures/client.ts no-old-client",
+    "src/notes/a.test.ts no-handwritten-handlers",
+  ]
+  const elsewhere = [
+    "src/tags/b.test.ts no-mocked-client",
+    "src/tags/c.ts no-old-client",
+  ]
+  assert.deepEqual(found({ ...ORVAL, folders: ["src/notes/**"] }), [
+    ...everywhere,
+    ...elsewhere,
+  ])
+  assert.deepEqual(found(ORVAL), [
+    ...everywhere,
+    "src/tags/a.test.ts no-handwritten-handlers",
+    ...elsewhere,
+  ])
+  assert.deepEqual(found(false), [])
+  assert.equal(lint({ "src/notes/fixtures/a.ts": handler }).length, 1)
 })
 
 test("the list of exceptions lets what it counts pass, no more and no less", () => {
@@ -242,6 +271,11 @@ test("the list of exceptions lets what it counts pass, no more and no less", () 
         "src/fewer.test.ts": 3,
       },
     }),
+    // A second list, which nobody would look at.
+    "src/lint-exceptions.json": JSON.stringify({
+      "no-handwritten-handlers": { "new.test.ts": 2 },
+    }),
+    "src/new.test.ts": bad,
     "src/same.test.ts": bad,
     "src/more.test.ts": bad,
     "src/fewer.test.ts": bad,
@@ -249,6 +283,7 @@ test("the list of exceptions lets what it counts pass, no more and no less", () 
   const messages = (file) =>
     reports.filter((report) => report.file === file).map((r) => r.message)
   assert.deepEqual(messages("src/same.test.ts"), [])
+  assert.equal(messages("src/new.test.ts").length, 2)
   assert.equal(messages("src/more.test.ts").length, 2)
   assert.match(
     messages("src/more.test.ts")[0],

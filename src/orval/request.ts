@@ -1,8 +1,10 @@
 import axios, {
   AxiosHeaders,
+  CanceledError,
   type AxiosInstance,
   type AxiosRequestConfig,
   type AxiosResponse,
+  type InternalAxiosRequestConfig,
 } from "axios"
 
 /** A bearer token, a function that gets one, or `null` for an anonymous visitor. */
@@ -29,30 +31,61 @@ const joinHeaders = (...sources: AxiosRequestConfig["headers"][]) => {
   return headers
 }
 
-const joinSignals = (...signals: (AbortSignal | undefined)[]) => {
-  const given = signals.filter((signal) => signal !== undefined)
-  return given.length > 1 ? AbortSignal.any(given) : given[0]
+const CREDENTIALS = ["Authorization", "Cookie"]
+
+/** Waits for a token, unless the call is cancelled first. */
+const tokenOf = async (
+  identity: NonNullable<Identity>,
+  config: InternalAxiosRequestConfig,
+) => {
+  const signal = config.signal as AbortSignal | undefined
+  const cancelled = new CanceledError(undefined, config)
+  const token = await Promise.race([
+    typeof identity === "function" ? identity() : identity,
+    new Promise<never>((_, reject) =>
+      signal?.addEventListener("abort", () => reject(cancelled)),
+    ),
+  ])
+  if (signal?.aborted) throw cancelled
+  return token
+}
+
+/** Axios gives no blob in Node: it takes the bytes for a text. */
+const withBlob = (response: AxiosResponse) => {
+  if (response.data)
+    response.data = new Blob([response.data as ArrayBuffer], {
+      type: String(response.headers["content-type"] ?? ""),
+    })
+  return response
 }
 
 /**
- * Sends each call with its identity. It is set where the request leaves, after every interceptor of
- * the instance, so neither the instance's account nor another call's can take its place.
+ * Sends one call. Its identity is set where the request leaves, after every interceptor of the
+ * instance, so neither the instance's account nor another call's can take its place.
  */
-const sendAs = (
+const sendOne = (
   http: AxiosInstance,
-  identity: Identity,
+  { identity, headers, withCredentials = false }: RequestOptions,
 ): AxiosRequestConfig["adapter"] => {
   const send = axios.getAdapter(http.defaults.adapter)
-  return async (config) => {
-    const token = typeof identity === "function" ? await identity() : identity
-    const headers = AxiosHeaders.from(config.headers)
-    headers.delete("Authorization")
-    if (token) headers.set("Authorization", `Bearer ${token}`)
-    return send({
-      ...config,
-      headers,
-      ...(!token && { withCredentials: false, auth: undefined }),
-    })
+  return async (given) => {
+    const config = { ...given, headers: AxiosHeaders.from(given.headers) }
+    if (identity !== undefined) {
+      const token = identity && (await tokenOf(identity, given))
+      config.headers.delete(CREDENTIALS)
+      const cookie = joinHeaders(headers).get("Cookie")
+      if (cookie) config.headers.set("Cookie", cookie)
+      if (token) config.headers.set("Authorization", `Bearer ${token}`)
+      Object.assign(config, { auth: undefined, withCredentials })
+    }
+    if (config.responseType !== "blob" || typeof XMLHttpRequest !== "undefined")
+      return send(config)
+    try {
+      return withBlob(await send({ ...config, responseType: "arraybuffer" }))
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response) withBlob(error.response)
+      throw error
+    }
   }
 }
 
@@ -61,20 +94,21 @@ export const createRequest =
   (http: AxiosInstance) =>
   async <T>(
     config: AxiosRequestConfig,
-    { identity, onResponse, ...options }: RequestOptions = {},
+    requestOptions: RequestOptions = {},
   ): Promise<T> => {
-    const signal = joinSignals(
-      config.signal as AbortSignal | undefined,
-      options.signal as AbortSignal | undefined,
-    )
+    const { identity: _, onResponse, ...options } = requestOptions
+    const signals = [config.signal, options.signal] as (
+      | AbortSignal
+      | undefined
+    )[]
     const response = await http.request<T>({
       // The back ends read a list as a repeated key.
       paramsSerializer: http.defaults.paramsSerializer ?? { indexes: null },
       ...config,
       ...options,
       headers: joinHeaders(config.headers, options.headers),
-      ...(signal && { signal }),
-      ...(identity !== undefined && { adapter: sendAs(http, identity) }),
+      signal: AbortSignal.any(signals.filter((signal) => signal !== undefined)),
+      adapter: sendOne(http, requestOptions),
     })
     onResponse?.(response)
     return response.data

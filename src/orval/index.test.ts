@@ -45,21 +45,13 @@ it("finds the description in the back-end package", () => {
   })
 })
 
-it("takes the instance a file exports by default, or the only one it creates", () => {
+it("calls through the instance a file exports by default", () => {
   expect(http("export default api").request).toContain(
     'import instance from "../http"',
   )
-  expect(http("export const api = axios.create({})").request).toContain(
-    'import { api as instance } from "../http"',
-  )
 })
 
-it("says what to do when it cannot tell which instance, or which description", () => {
-  expect(() =>
-    http("export const a = axios.create()\nexport const b = axios.create()"),
-  ).toThrow(/names 2 axios instances\. Export the one of this API by default/)
-  expect(() => http("export const url = 1")).toThrow(/names no axios instances/)
-  rmSync(join(root, "packages/backend"), { recursive: true })
+it("says what to do when it cannot tell which description", () => {
   expect(() =>
     lyrolabOrval(write("packages/web/a.ts", "export default api"), {
       output: join(root, "out"),
