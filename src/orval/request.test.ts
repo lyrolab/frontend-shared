@@ -130,6 +130,15 @@ it("never leaves when it is cancelled before its token arrives", async () => {
   await expect(
     request(echo, { identity: abortWithToken, signal: own.signal }),
   ).rejects.toMatchObject({ code: AxiosError.ERR_CANCELED })
+
+  const silent = new AbortController()
+  const abortAndHang = () => {
+    silent.abort()
+    return new Promise<string>(() => {})
+  }
+  await expect(
+    request(echo, { identity: abortAndHang, signal: silent.signal }),
+  ).rejects.toMatchObject({ code: AxiosError.ERR_CANCELED })
   expect(left).not.toHaveBeenCalled()
 })
 
@@ -156,6 +165,22 @@ it("reads a file as a blob in Node too, refused or not", async () => {
     expect(blob.type).toBe("image/png")
     expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes)
   }
+})
+
+it("reads a file as a blob when an interceptor repeats the call", async () => {
+  const { http, request } = setup()
+  const answers = [
+    () => new HttpResponse("no", { status: 401 }),
+    () => HttpResponse.error(),
+    () => new HttpResponse("file"),
+  ]
+  server.use(msw.get("http://api.test/echo", () => answers.shift()!()))
+  http.interceptors.response.use(undefined, (error: AxiosError) =>
+    http.request(error.config!),
+  )
+  const file = await request<Blob>({ ...echo, responseType: "blob" })
+  expect(file).toBeInstanceOf(Blob)
+  expect(await file.text()).toBe("file")
 })
 
 it("asks for the token again when an interceptor repeats the call", async () => {

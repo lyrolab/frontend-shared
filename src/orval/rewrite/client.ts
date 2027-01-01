@@ -9,7 +9,7 @@ export interface Generated {
   name: string
   file: string
   method: string
-  /** The address in the API's description, in MSW's words: `/v1/notes/:noteId`. */
+  // The address it answers, in MSW's words: `*/api/v1/notes/:noteId`.
   path: string
   status: number
   answer: "json" | "none" | "other"
@@ -41,7 +41,7 @@ const readHandler = (
     name,
     file: fn.getSourceFile().fileName,
     method: (call.expression as ts.PropertyAccessExpression).name.text,
-    path: path.text.replace(/^\*/, ""),
+    path: path.text,
     status: Number(status?.[1] ?? 200),
     answer: response?.getText().startsWith("HttpResponse.json")
       ? "json"

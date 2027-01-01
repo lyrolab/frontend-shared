@@ -2,7 +2,13 @@ import ts from "typescript"
 
 import type { Edit, Range, Unit } from "./edits.js"
 import { plainValue, type Fixtures } from "./fixtures.js"
-import { assignedTo, returnsOf, symbolOf, unwrap } from "./syntax.js"
+import {
+  assignedTo,
+  isInlineFunction,
+  returnsOf,
+  symbolOf,
+  unwrap,
+} from "./syntax.js"
 
 export interface Names {
   /** The name this file gives to something it imports. */
@@ -89,6 +95,7 @@ const sourcesOf = (
     return all([node.whenTrue, node.whenFalse])
   if (ts.isBinaryExpression(node)) return all([node.left, node.right])
   if (ts.isAwaitExpression(node)) return all([node.expression])
+  if (isInlineFunction(node)) return all(returnsOf(node))
   if (ts.isArrayLiteralExpression(node))
     return node.elements.flatMap((element) =>
       ts.isSpreadElement(element)
@@ -106,6 +113,12 @@ const sourcesOf = (
   }
   if (!ts.isCallExpression(node)) return []
   const callee = unwrap(node.expression)
+  if (
+    /^(structuredClone|Promise\.resolve|Object\.(assign|freeze))$/.test(
+      callee.getText(),
+    )
+  )
+    return all([...node.arguments])
   const isMap =
     ts.isPropertyAccessExpression(callee) && callee.name.text === "map"
   const declared = isMap ? node.arguments[0] : declarationOf(callee)
@@ -113,7 +126,7 @@ const sourcesOf = (
     declared && ts.isVariableDeclaration(declared)
       ? declared.initializer
       : declared
-  return fn && (ts.isArrowFunction(fn) || ts.isFunctionDeclaration(fn))
+  return fn && (isInlineFunction(fn) || ts.isFunctionDeclaration(fn))
     ? all(returnsOf(fn), isMap ? itemOf(checker, type) : type)
     : []
 }
@@ -125,7 +138,7 @@ const withComment = (property: ts.Node): Range => [
   property.getEnd(),
 ]
 
-/** Moves the answers a file writes to fixtures. */
+/** Moves the answers a file writes to fixtures, and keeps for each handler what it answers. */
 export const createAnswers = ({
   checker,
   source,
@@ -135,25 +148,26 @@ export const createAnswers = ({
   edits,
   units,
 }: Options) => {
-  const seen = new Set<ts.Node>()
+  const seen = new Map<ts.Node, Unit[]>()
 
   const moveObject = (
     node: ts.ObjectLiteralExpression,
     type: ts.Type,
     isAnswer: boolean,
     within: Unit,
-  ) => {
+  ): Unit => {
     const model = modelOf(checker, client, type)
     const unit: Unit = {
       at: node.getStart(),
       what: "an answer",
+      answers: [],
       within,
     }
     // Inside an answer, an object that cannot move is one of its overrides.
     if (isAnswer) units.push(unit)
     if (!model) {
       unit.refused = "the API gives it no single model"
-      return
+      return unit
     }
     const moveFields = (into: Unit) => {
       for (const property of node.properties) {
@@ -181,7 +195,7 @@ export const createAnswers = ({
     if (typeof fixture === "string") {
       unit.refused = fixture
       moveFields(within)
-      return
+      return unit
     }
     const given = checker.getTypeAtLocation(node)
     const extra = [...(fixture.fields?.keys() ?? [])].find((name) => {
@@ -190,7 +204,7 @@ export const createAnswers = ({
     })
     if (!fixture.fields || extra) {
       unit.refused = `the fixture \`${fixture.name}\` gives ${extra ? `\`${extra}\`, which this answer leaves out` : "fields this script cannot read"}`
-      return
+      return unit
     }
 
     const kept = node.properties.filter((property) => {
@@ -217,23 +231,36 @@ export const createAnswers = ({
         : [`${name}()`],
     })
     moveFields(unit)
+    return unit
   }
 
-  /** Follows an answer to the objects this file writes for it. */
+  /** Follows an answer to the objects this file writes for it, and returns those. */
   const move = (
     expression: ts.Expression,
     type: ts.Type | undefined,
     within: Unit,
     isAnswer = true,
-  ): void => {
+  ): Unit[] => {
     const node = unwrap(expression)
-    if (!type || seen.has(node)) return
-    seen.add(node)
+    const known = seen.get(node)
+    if (!type || known) return known ?? []
+    const written: Unit[] = []
+    seen.set(node, written)
     if (ts.isObjectLiteralExpression(node))
-      moveObject(node, type, isAnswer, within)
+      written.push(moveObject(node, type, isAnswer, within))
     else
       for (const [from, fromType] of sourcesOf(checker, source, node, type))
-        move(from, fromType, within, isAnswer)
+        written.push(...move(from, fromType, within, isAnswer))
+    return written
   }
-  return move
+
+  const moveAnswer = (
+    answer: ts.Expression,
+    type: ts.Type | undefined,
+    handler: Unit,
+  ) => {
+    handler.answers.push(...move(answer, type, handler))
+  }
+
+  return moveAnswer
 }

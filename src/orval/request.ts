@@ -39,15 +39,18 @@ const tokenOf = async (
   config: InternalAxiosRequestConfig,
 ) => {
   const signal = config.signal as AbortSignal | undefined
-  const cancelled = new CanceledError(undefined, config)
-  const token = await Promise.race([
-    typeof identity === "function" ? identity() : identity,
-    new Promise<never>((_, reject) =>
-      signal?.addEventListener("abort", () => reject(cancelled)),
-    ),
-  ])
-  if (signal?.aborted) throw cancelled
-  return token
+  let cancel = () => {}
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(new CanceledError(undefined, config))
+  })
+  signal?.addEventListener("abort", cancel)
+  const ask = async () =>
+    typeof identity === "function" ? identity() : identity
+  try {
+    return await Promise.race([cancelled, ask()])
+  } finally {
+    signal?.removeEventListener("abort", cancel)
+  }
 }
 
 /** Axios gives no blob in Node: it takes the bytes for a text. */
@@ -80,11 +83,15 @@ const sendOne = (
     }
     if (config.responseType !== "blob" || typeof XMLHttpRequest !== "undefined")
       return send(config)
+    config.responseType = "arraybuffer"
     try {
-      return withBlob(await send({ ...config, responseType: "arraybuffer" }))
+      return withBlob(await send(config))
     } catch (error) {
       if (axios.isAxiosError(error) && error.response) withBlob(error.response)
       throw error
+    } finally {
+      // An interceptor may send this same configuration again.
+      config.responseType = "blob"
     }
   }
 }

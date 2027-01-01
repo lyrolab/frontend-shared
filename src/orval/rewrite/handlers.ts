@@ -1,10 +1,11 @@
 import ts from "typescript"
 
-import { matchAddress, readAddress, wouldCatch } from "./address.js"
+import { matchAddress } from "./address.js"
 import type { createAnswers, Names } from "./answers.js"
 import type { Generated } from "./client.js"
 import type { Edit, Range, Unit } from "./edits.js"
 import { plainValue } from "./fixtures.js"
+import { leaveMade, readGiven, type findGenerated } from "./given.js"
 import {
   isResponse,
   readOutcome,
@@ -14,6 +15,7 @@ import {
 } from "./outcomes.js"
 import {
   findNodes,
+  isInlineFunction,
   isOfMsw,
   rangeOf,
   returnsOf,
@@ -25,8 +27,9 @@ interface Options {
   checker: ts.TypeChecker
   /** The calls that make a handler with MSW itself. */
   calls: ReturnType<typeof findHandlers>
+  /** The calls of generated handlers. */
+  generated: ReturnType<typeof findGenerated>
   handlers: Generated[]
-  bases: string[]
   names: Names
   edits: Edit[]
   units: Unit[]
@@ -58,13 +61,14 @@ const createRewriteFunction = ({
   ): (string | Range)[] => {
     const answerType = handler.type && checker.getTypeFromTypeNode(handler.type)
     const helper = (name: string) => names.use(unit, name, TESTING)
-    if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) {
+    if (!isInlineFunction(fn)) {
       const [made, other] = checker.getTypeAtLocation(fn).getCallSignatures()
       const answer = made && checker.getAwaitedType(made.getReturnType())
       if (other || !answer || !isResponse(answer) || mswIn(fn).length > 0)
         throw new Refused(
           `its answer comes from \`${fn.getText().split("(")[0]}\``,
         )
+      leaveMade(fn, unit)
       return [`${helper("respondWith")}(`, rangeOf(fn), ")"]
     }
     const signature = checker.getSignatureFromDeclaration(fn)!
@@ -89,6 +93,8 @@ const createRewriteFunction = ({
     )
       throw new Refused("it makes an answer before it returns it")
 
+    for (const { node, outcome } of outcomes)
+      if (outcome.kind === "made") leaveMade(node, unit)
     if (outcomes.every(({ outcome }) => outcome.kind === "made"))
       return [`${helper("respondWith")}(`, rangeOf(fn), ")"]
 
@@ -148,9 +154,9 @@ const createRewriteFunction = ({
 
 /** Turns the handlers a file writes into calls of the generated ones. */
 export const rewriteHandlers = (options: Options) => {
-  const { checker, calls, handlers, bases, names, edits, units } = options
+  const { checker, calls, generated, handlers, names, edits, units } = options
   const rewriteFunction = createRewriteFunction(options)
-  const found = calls.map((call) => {
+  for (const call of calls) {
     const { expression, arguments: [address, resolver, once] = [] } = call
     const method = ts.isPropertyAccessExpression(expression)
       ? expression.name.text
@@ -158,32 +164,17 @@ export const rewriteHandlers = (options: Options) => {
     const unit: Unit = {
       at: call.getStart(),
       what: `${method?.toUpperCase() ?? expression.getText()} ${address?.getText() ?? ""}`,
+      answers: [],
     }
     units.push(unit)
-    const read = address && readAddress(checker, address)
-    return { call, method, address: read, resolver, once, unit }
-  })
-
-  for (const one of found) {
-    const { call, method, address, resolver, once, unit } = one
     const before = edits.length
     try {
       if (!method || !ts.isCallExpression(call))
         throw new Refused("it is not written `http.method(…)`")
       if (!address || !resolver) throw new Refused("it has no answer")
-      const match = matchAddress(checker, method, address, { handlers, bases })
+      const match = matchAddress(checker, method, address, handlers)
       if (typeof match === "string") throw new Refused(match)
       const { handler, params, renamed } = match
-      const caught = found.find(
-        (other) =>
-          other !== one &&
-          [method, "all", undefined].includes(other.method) &&
-          (!other.address || wouldCatch(handler, address, other.address)),
-      )
-      if (caught)
-        throw new Refused(
-          `\`${handler.name}\` answers any host and prefix, so it could take the calls of \`${caught.unit.what}\``,
-        )
       if (renamed && /\bparams\b/.test(resolver.getText()))
         throw new Refused(
           `it reads a parameter by another name than the API's, \`${handler.path}\``,
@@ -213,5 +204,16 @@ export const rewriteHandlers = (options: Options) => {
       edits.length = before
       unit.refused = error.message
     }
+  }
+  for (const { call, handler } of generated) {
+    const unit: Unit = {
+      at: call.getStart(),
+      what: `${handler.method.toUpperCase()} ${handler.path}`,
+      answers: [],
+    }
+    units.push(unit)
+    const [given] = call.arguments
+    const type = handler.type && checker.getTypeFromTypeNode(handler.type)
+    if (given) readGiven(checker, options.moveAnswer, given, type, unit)
   }
 }

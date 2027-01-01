@@ -423,7 +423,7 @@ See the E2E section of [`GUIDELINES.md`](./GUIDELINES.md#72-end-to-end-e2e) for 
 
 ### API client (`lyro-orval`)
 
-Everything between an app and its API comes from the API's own description, with [Orval](https://orval.dev): the types, the calls, the React Query hooks, and the MSW handlers of the tests. Install the optional peer: `pnpm add -D orval`. An app gives the path of its axios instance, and nothing else:
+Everything between an app and its API comes from the API's own description, with [Orval](https://orval.dev): the types, the calls, the React Query hooks, and the MSW handlers of the tests. Install the optional peer, in the one version this package is tested with: `pnpm add -D orval@8.57.0`. An app gives the path of its axios instance, and nothing else:
 
 ```ts
 // orval.config.ts
@@ -443,11 +443,12 @@ export default lyrolabOrval("src/lib/http.ts")
 
 It reads the `openapi.json` committed in the back-end package (`packages/backend`, `apps/backend`, `backend`, `server`…) and writes `src/api/generated`, to commit as it is: a folder per API tag, with its calls, hooks and handlers, and `model/` for the types. It comes formatted, and the [lint rules](#lint-rules) leave it alone. The file of the axios instance exports it by default. Its base address is what comes before the paths of the description.
 
-| Option     | Default                                | Purpose                                                                                |
-| ---------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
-| `input`    | `openapi.json` in the back-end package | Another description.                                                                   |
-| `output`   | `src/api/generated`                    | Another folder.                                                                        |
-| `override` | none                                   | Orval's own [`override`](https://orval.dev/reference/configuration/output), if needed. |
+| Option     | Default                                | Purpose                                                                                           |
+| ---------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `input`    | `openapi.json` in the back-end package | Another description.                                                                              |
+| `output`   | `src/api/generated`                    | Another folder.                                                                                   |
+| `prefix`   | `/api`                                 | What comes before the paths in the addresses the MSW handlers answer, with the origin or without. |
+| `override` | none                                   | Orval's own [`override`](https://orval.dev/reference/configuration/output), if needed.            |
 
 The result is a function that gives Orval's configuration. An app with two APIs gives each its name:
 
@@ -506,7 +507,7 @@ export const note = (overrides: Partial<NoteDto> = {}): NoteDto => ({
 })
 ```
 
-A test gives it to the handler of the operation. Nobody writes an address, a method or a status:
+A test gives it to the handler of the operation, which answers `*/api` and the path of the description. Nobody writes an address, a method or a status:
 
 ```tsx
 it("says why it could not delete a note", async () => {
@@ -573,7 +574,7 @@ lyrolabFrontend({
 | `lyrolab/no-mocked-client`        | `vi.mock` of the client, of the axios instance, or of a module that reads the API through them |
 | `lyrolab/no-old-client`           | an import of `oldClient`                                                                       |
 
-They see through renamed imports, `import * as`, `import()` and re-exports. They read what is written in place, not what a variable holds. `fixtures/` is exempt from the first two: the handlers of another company's API are written there. Any other module may still be replaced with `vi.mock`.
+They see through renamed imports, `import * as`, `import()` and re-exports; `answers-from-fixtures` alone does not follow `import()`. They read what is written in place, not what a variable holds. `fixtures/` is exempt from the first two: the handlers of another company's API are written there. Any other module may still be replaced with `vi.mock`.
 
 | Option      | Default             | Purpose                                                                                                                        |
 | ----------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -599,9 +600,9 @@ pnpm lyro-orval exceptions  # writes lint-exceptions.json beside package.json, t
 }
 ```
 
-It counts the errors of each file under each rule. The linter accepts that many, no more. It refuses fewer too, and the same command then lowers the list. The command never adds an exception to a list it finds, and removes the file with the last one.
+It counts the errors of each file under each rule. The linter accepts that many, no more. It refuses fewer too, and the same command then lowers the list. The command never adds an exception to a list it finds, and removes the file with the last one. One thing may take the place of another: in a file whose handlers were written by hand, the answers that stay once the handlers are generated.
 
-The script in `package.json` is what says that a project has started: commit it together with the first list. From then on, a commit without a list has no exception, and a new list fails. A project has one list: the linter reads no other than the one beside the nearest `package.json`.
+The script in `package.json` is what says that a project has started: commit it together with the first list. From then on, a commit without a list has no exception, and a new list fails. A project has one list, in the folder Oxlint runs in: the one of the front end's `package.json`. No other is read.
 
 #### Rewriting handlers
 
@@ -620,10 +621,19 @@ It writes the fixture of a type when there is none, from the first answer that g
 ```bash
 pnpm lyro-orval rewrite --dry-run               # what it would do
 pnpm lyro-orval rewrite test/notes.test.tsx     # these files; every file of the project by default
-pnpm lyro-orval rewrite --base https://api.test # what comes before the paths, /api by default
 ```
 
-An answer keeps every field that differs from the fixture's, and every value the test names again. The script compiles the result: what no longer does goes back to what it was. It leaves alone what it is unsure of, and lists it with the reason: an address it cannot read or that the API does not have, another status than the description's, headers, a handler that lets calls through, an answer that lacks a field or has no fixture. A generated handler answers any host and prefix, so it also leaves one that could then take the calls of another handler of the file.
+It rewrites a handler when a generated one answers the same address, prefix included: a project whose tests mock another prefix than `*/api` says so with the preset's `prefix`. An answer keeps every field that differs from the fixture's, and every value the test names again. The script compiles the result: what no longer does goes back to what it was.
+
+It lists every handler in one of three groups, with its line before the change:
+
+| Group                                                 | The handler…                                                                                                                                                                                             |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Done`                                                | is generated, and its file writes no answer for it.                                                                                                                                                      |
+| `Generated, with an answer left to move to a fixture` | is generated, and its answer is still in the test: it lacks a field, or has no fixture.                                                                                                                  |
+| `Left as they are`                                    | is as it was: an address held in a variable that is not made of constants only, or that no generated handler has, another status than the description's, headers, or a function that lets calls through. |
+
+Write the fixture an answer lacks, and run the script again: it moves the answer, and lists those that remain. Until then, [the list of lint exceptions](#lint-rules) holds the answers written in a handler: run `lyro-orval exceptions` before the script, and after. An answer that a variable holds is in this command's list only.
 
 Before running it, move the types the tests use to those of the new client (`@/api/generated/model`): an answer typed by the old client often does not fit the new one. After it, run the tests.
 

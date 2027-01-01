@@ -17,6 +17,8 @@ export interface Unit {
   refused?: string
   /** The change it is a part of, without which it is not made. */
   within?: Unit
+  /** The answers of a handler that its file writes, moved to a fixture or not. */
+  answers: Unit[]
 }
 
 export const stands = ({ refused, within }: Unit): boolean =>

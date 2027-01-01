@@ -6,6 +6,7 @@ import { createAnswers, type Names } from "./answers.js"
 import { handlerFiles, readClient } from "./client.js"
 import { applyEdits, stands, unitAt, type Edit, type Unit } from "./edits.js"
 import { Fixtures } from "./fixtures.js"
+import { findGenerated } from "./given.js"
 import { rewriteHandlers, TESTING } from "./handlers.js"
 import { openProject } from "./project.js"
 import { findHandlers, findNodes } from "./syntax.js"
@@ -19,21 +20,24 @@ export interface RewriteOptions {
   client: string
   /** The folder of fake data. */
   fixtures: string
-  /** What comes before the paths of the API's description, in the addresses of handlers. */
-  bases: string[]
 }
 
 export interface RewriteResult {
   /** The files to write, with what they say. */
   files: Map<string, string>
-  /** Every handler and answer found, with the reason of each one left alone. */
-  found: {
-    file: string
-    line: number
-    kind: "handler" | "answer"
-    what: string
-    refused?: string
-  }[]
+  /** Every handler found. */
+  found: Report[]
+}
+
+interface Report {
+  file: string
+  /** Where it was before. */
+  line: number
+  what: string
+  /** Generated with its answer in order, generated with an answer to move yet, or left alone. */
+  state: "done" | "answer" | "untouched"
+  /** Each answer to move, or why the handler itself is left. */
+  reasons: { line: number; why: string }[]
 }
 
 interface Import {
@@ -86,11 +90,30 @@ const writeDraft = (project: ReturnType<typeof openProject>, draft: Draft) => {
   })
   const at = source.statements.findLast(ts.isImportDeclaration)?.getEnd() ?? 0
   if (at === 0) lines.push("\n")
-  const unit: Unit = { at, what: IMPORTS }
+  const unit: Unit = { at, what: IMPORTS, answers: [] }
   return applyEdits(source.text, [
     ...edits,
     ...(lines.length ? [{ start: at, end: at, parts: lines, unit }] : []),
   ])
+}
+
+/** What became of a handler. */
+const report = ({ file, source }: Draft, handler: Unit): Report => {
+  const lineOf = ({ at }: Unit) =>
+    source.getLineAndCharacterOfPosition(at).line + 1
+  const left = handler.refused
+    ? [handler]
+    : [...new Set(handler.answers.filter((answer) => !stands(answer)))]
+  return {
+    file,
+    line: lineOf(handler),
+    what: handler.what,
+    state: handler.refused ? "untouched" : left.length ? "answer" : "done",
+    reasons: left.map((unit) => ({
+      line: lineOf(unit),
+      why: unit.refused ?? "a handler that stays as it is shares this answer",
+    })),
+  }
 }
 
 /** Rewrites handwritten MSW handlers as calls of the generated ones. It writes nothing itself. */
@@ -99,7 +122,6 @@ export const rewrite = ({
   files,
   client,
   fixtures: fixtureFolder,
-  bases,
 }: RewriteOptions): RewriteResult => {
   const generated = existsSync(client) ? handlerFiles(client) : []
   if (generated.length === 0)
@@ -118,7 +140,8 @@ export const rewrite = ({
     const source = program.getSourceFile(file)
     if (!source) throw new Error(`${file} is not in the project`)
     const calls = findHandlers(checker, source)
-    if (calls.length === 0) return undefined
+    const generatedCalls = findGenerated(checker, source, handlers)
+    if (calls.length + generatedCalls.length === 0) return undefined
     const draft: Draft = {
       file,
       source,
@@ -152,8 +175,8 @@ export const rewrite = ({
     rewriteHandlers({
       ...shared,
       calls,
+      generated: generatedCalls,
       handlers,
-      bases,
       moveAnswer,
       units: draft.handlers,
     })
@@ -189,7 +212,7 @@ export const rewrite = ({
       ),
     )
     changed = changed.filter((draft) => {
-      const { file, handlers: units, answers, imports } = draft
+      const { file, edits, handlers: units, answers, imports } = draft
       let hasChanged = false
       for (const { name, file: from, unit } of imports)
         if (broken.has(from) && stands(unit)) {
@@ -199,11 +222,13 @@ export const rewrite = ({
       for (const error of errorsOf(next, file)) {
         draft.errors ??= new Set(errorsOf(program, file).map(errorText))
         if (draft.errors.has(errorText(error))) continue
-        const unit = unitAt(written.get(draft)!, error.start ?? 0)
+        const broke = unitAt(written.get(draft)!, error.start ?? 0)
         const refused =
-          unit && unit.what !== IMPORTS
-            ? [unit]
-            : (answers.some(stands) ? answers : units).filter(stands)
+          broke && broke.what !== IMPORTS
+            ? [broke]
+            : (answers.some(stands) ? answers : units).filter(
+                (one) => stands(one) && edits.some(({ unit }) => unit === one),
+              )
         for (const one of refused)
           one.refused ??= `it would no longer compile: ${errorText(error).split("\n").at(-1)?.trim()}`
         hasChanged ||= refused.length > 0
@@ -222,16 +247,7 @@ export const rewrite = ({
       const fixture = fixtures.written.get(from)
       if (fixture && stands(unit)) result.files.set(from, fixture)
     }
-    for (const kind of ["handler", "answer"] as const)
-      for (const { at, what, refused, within } of draft[`${kind}s`])
-        if (!within || stands(within))
-          result.found.push({
-            file,
-            kind,
-            what,
-            refused,
-            line: source.getLineAndCharacterOfPosition(at).line + 1,
-          })
+    result.found.push(...draft.handlers.map((unit) => report(draft, unit)))
   }
   return result
 }

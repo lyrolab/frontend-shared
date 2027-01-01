@@ -9,7 +9,6 @@ const USAGE = `lyro-orval check [folders…]      Generate the client again, and
                                 (default: src/api/generated)
 
 lyro-orval rewrite [files…]     Turn handwritten MSW handlers into calls of Orval's
-  --base <address>              What comes before the API's paths in handlers (default: /api, and nothing)
   --client <folder>             The generated client (default: src/api/generated)
   --fixtures <folder>           The fake data (default: fixtures)
   --dry-run                     Say what it would do, and write nothing
@@ -17,12 +16,17 @@ lyro-orval rewrite [files…]     Turn handwritten MSW handlers into calls of Or
 lyro-orval exceptions           Write the list of present exceptions to the lint rules, then lower it
   --since <commit>              Only check that none was added since a commit`
 
+const STATES = {
+  done: "Done",
+  answer: "Generated, with an answer left to move to a fixture",
+  untouched: "Left as they are",
+}
+
 const rewriteFiles = async (args: string[]) => {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     options: {
-      base: { type: "string", multiple: true },
       client: { type: "string", default: "src/api/generated" },
       fixtures: { type: "string", default: "fixtures" },
       "dry-run": { type: "boolean", default: false },
@@ -38,20 +42,17 @@ const rewriteFiles = async (args: string[]) => {
     }),
     client: resolve(values.client),
     fixtures: resolve(values.fixtures),
-    bases: (values.base ?? ["/api", ""]).map((base) => base.replace(/\/$/, "")),
   })
 
-  const left = found.filter(({ refused }) => refused !== undefined)
-  for (const { file, line, what, refused } of left)
-    console.log(
-      `${relative(folder, file)}:${line}  ${what.replaceAll(/\s+/g, " ")}\n  left: ${refused}`,
-    )
-  for (const kind of ["handler", "answer"] as const) {
-    const all = found.filter((one) => one.kind === kind)
-    const done = all.filter(({ refused }) => refused === undefined)
-    console.log(
-      `${done.length} of ${all.length} ${kind === "handler" ? "handlers rewritten" : "answers moved to fixtures"}`,
-    )
+  for (const [state, title] of Object.entries(STATES)) {
+    const handlers = found.filter((handler) => handler.state === state)
+    console.log(`${title}: ${handlers.length} of ${found.length} handlers`)
+    for (const { file, line, what, reasons } of handlers) {
+      const name = relative(folder, file)
+      console.log(`  ${name}:${line}  ${what.replaceAll(/\s+/g, " ")}`)
+      for (const reason of reasons)
+        console.log(`    ${name}:${reason.line}  ${reason.why}`)
+    }
   }
   if (values["dry-run"] || files.size === 0) return
   writeFiles(files)
@@ -71,10 +72,13 @@ const checkClient = async (args: string[]) => {
   const folders = positionals.length ? positionals : ["src/api/generated"]
   const { code } = await runCommand([findCommand(cwd, "orval")], { cwd })
   if (code !== 0) throw new Error("orval failed")
-  const { stdout } = await runCommand(
-    ["git", "status", "--porcelain", "--ignored", "--", ...folders],
-    { cwd, quiet: true },
-  )
+  const status = ["status", "--porcelain", "--ignored", "--untracked-files=all"]
+  const git = await runCommand(["git", ...status, "--", ...folders], {
+    cwd,
+    quiet: true,
+  })
+  if (git.code !== 0) throw new Error(`git status failed:\n${git.output}`)
+  const { stdout } = git
   if (stdout)
     throw new Error(
       `The committed client is not what Orval makes of the description:\n${stdout}Run orval, and commit what it writes.`,

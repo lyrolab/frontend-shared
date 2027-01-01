@@ -14,6 +14,11 @@ export interface LyrolabOrvalOptions {
   input?: string
   /** The folder of the generated client. Default: `src/api/generated`. */
   output?: string
+  /**
+   * What comes before the paths of the description in the addresses the MSW handlers answer, with
+   * the origin or without. Default: `/api`.
+   */
+  prefix?: string
   /** Orval's own options, over the preset's. */
   override?: OutputOptions["override"]
 }
@@ -41,7 +46,7 @@ export const request = <T>(
 export type ErrorType<T> = AxiosError<T>
 `
 
-/** The options of a query, as Orval writes them. */
+/** The options of a query, as this version of Orval writes them: `test/orval-app` compiles the result. */
 const QUERY_OPTIONS =
   /(\bquery\??:[^;]*?\brequest\?: SecondParameter<typeof request>\s*\})/g
 
@@ -55,13 +60,6 @@ const reactQuery: ClientBuilder = (clients) => {
     ...builder,
     client: async (...operation) => {
       const made = await builder.client(...operation)
-      const count = (pattern: RegExp) =>
-        made.implementation.match(pattern)?.length ?? 0
-      const mutations = count(/\bmutation\?:/g)
-      if (count(/\brequest\?:/g) !== count(QUERY_OPTIONS) + mutations)
-        throw new Error(
-          "This version of Orval writes the options of a query otherwise: the preset does not know it yet.",
-        )
       const implementation = made.implementation.replace(
         QUERY_OPTIONS,
         `$1 & ${KEY_FOR_IDENTITY}`,
@@ -93,7 +91,12 @@ const specifierFrom = (from: string, file: string) => {
 export const lyrolabOrval =
   (
     http: string,
-    { input, output = "src/api/generated", override }: LyrolabOrvalOptions = {},
+    {
+      input,
+      output = "src/api/generated",
+      prefix = "/api",
+      override,
+    }: LyrolabOrvalOptions = {},
   ): (() => Config) =>
   () => {
     const folder = resolve(output)
@@ -112,7 +115,12 @@ export const lyrolabOrval =
           clean: [`!**/${basename(mutator)}`],
           mock: {
             generators: [
-              { type: "msw", operationResponses: false, delay: false },
+              {
+                type: "msw",
+                baseUrl: prefix.includes("://") ? prefix : `*${prefix}`,
+                operationResponses: false,
+                delay: false,
+              },
             ],
           },
           override: {

@@ -1,58 +1,41 @@
 import ts from "typescript"
 
 import type { Generated } from "./client.js"
-import { assignedTo, symbolOf, unwrap } from "./syntax.js"
+import { symbolOf, unwrap } from "./syntax.js"
 
-/** An address in pieces: what is known of it, and the expressions that fill the rest. */
-type Piece = string | ts.Expression
-
-/** The address of a handler, where a hole such as `\0 0\0` stands for an expression. */
-interface Address {
-  node: ts.Expression
-  pattern: string
-  expressions: ts.Expression[]
-}
-
-/** What a constant, or a property of one, was written as. */
-const initializerOf = (checker: ts.TypeChecker, node: ts.Expression) => {
-  const declaration = symbolOf(checker, node)?.valueDeclaration
-  if (!declaration) return undefined
-  if (ts.isVariableDeclaration(declaration))
-    return ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const
-      ? declaration.initializer
+/** What a template or a sum is made of. */
+const partsOf = (node: ts.Expression): (string | ts.Expression)[] | undefined =>
+  ts.isTemplateExpression(node)
+    ? [
+        node.head.text,
+        ...node.templateSpans.flatMap(({ expression, literal }) => [
+          expression,
+          literal.text,
+        ]),
+      ]
+    : ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.PlusToken
+      ? [node.left, node.right]
       : undefined
-  return ts.isPropertyAssignment(declaration)
-    ? declaration.initializer
-    : undefined
-}
 
-const readPieces = (checker: ts.TypeChecker, node: ts.Expression): Piece[] => {
+/** The text of an expression made of constants only. Any other may have changed since. */
+const constantOf = (
+  checker: ts.TypeChecker,
+  node: ts.Expression,
+): string | undefined => {
   const value = unwrap(node)
-  if (ts.isStringLiteralLike(value)) return [value.text]
-  if (ts.isTemplateExpression(value))
-    return [
-      value.head.text,
-      ...value.templateSpans.flatMap(({ expression, literal }) => [
-        ...readPieces(checker, expression),
-        literal.text,
-      ]),
-    ]
-  if (
-    ts.isBinaryExpression(value) &&
-    value.operatorToken.kind === ts.SyntaxKind.PlusToken
+  if (ts.isStringLiteralLike(value)) return value.text
+  const texts = partsOf(value)?.map((part) =>
+    typeof part === "string" ? part : constantOf(checker, part),
   )
-    return [
-      ...readPieces(checker, value.left),
-      ...readPieces(checker, value.right),
-    ]
-  if (isName(value) && !isId(value)) {
-    const initializer = initializerOf(checker, value)
-    const pieces = initializer && readPieces(checker, initializer)
-    // A constant made of a call says nothing: its name does.
-    if (pieces?.every((piece) => typeof piece === "string" || isName(piece)))
-      return pieces
-  }
-  return [value]
+  if (texts) return texts.includes(undefined) ? undefined : texts.join("")
+  const declaration = symbolOf(checker, value)?.valueDeclaration
+  return declaration &&
+    ts.isVariableDeclaration(declaration) &&
+    ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const &&
+    declaration.initializer
+    ? constantOf(checker, declaration.initializer)
+    : undefined
 }
 
 const isName = (node: ts.Expression): boolean =>
@@ -63,32 +46,21 @@ const isName = (node: ts.Expression): boolean =>
 const isId = (node: ts.Expression) =>
   isName(node) && /id$/i.test(node.getText())
 
-const rootOf = (node: ts.Expression): ts.Expression =>
-  ts.isPropertyAccessExpression(node) ? rootOf(unwrap(node.expression)) : node
-
-/** Whether a name means the same in a handler as in the address it was given. */
-const meansTheSame = (
+/** An address in pieces: what is known of it, and the expressions it holds in place. */
+const readPieces = (
   checker: ts.TypeChecker,
   node: ts.Expression,
-  address: ts.Expression,
-) => {
-  if (ts.findAncestor(node, (parent) => parent === address)) return true
-  const root = rootOf(node)
-  const declaration = symbolOf(checker, root)?.valueDeclaration
-  const isFixed =
-    declaration && ts.isParameter(declaration)
-      ? assignedTo(checker, declaration).length === 0
-      : initializerOf(checker, root) !== undefined
+): (string | ts.Expression)[] => {
+  const value = unwrap(node)
   return (
-    isFixed &&
-    checker
-      .getSymbolsInScope(address, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-      .includes(checker.getSymbolAtLocation(root)!)
+    partsOf(value)?.flatMap((part) =>
+      typeof part === "string" ? part : readPieces(checker, part),
+    ) ?? [isId(value) ? value : (constantOf(checker, value) ?? value)]
   )
 }
 
-/** What fills one parameter of the address: a name of the test's, or a code expression. */
-type Segment = { text: string } | { name: string } | { code: string }
+/** What fills one segment of the address: a text, or a code expression. */
+type Segment = { text: string } | { code: string }
 
 export interface Match {
   handler: Generated
@@ -99,123 +71,56 @@ export interface Match {
 }
 
 const fits = (segments: Segment[], handler: Generated): Match | undefined => {
-  const described = handler.path.slice(1).split("/")
+  const described = handler.path.split("/")
   if (described.length !== segments.length) return undefined
   const params: Match["params"] = []
   let renamed = false
   for (const [index, segment] of segments.entries()) {
     const expected = described[index]!
+    const text = "text" in segment ? segment.text : undefined
     if (!expected.startsWith(":")) {
-      if (!("text" in segment) || segment.text !== expected) return undefined
-      continue
-    }
-    const name = expected.slice(1)
-    if ("name" in segment) renamed ||= segment.name !== name
+      if (text !== expected) return undefined
+    } else if (text?.startsWith(":")) renamed ||= text !== expected
     else
       params.push([
-        name,
-        "code" in segment ? segment.code : JSON.stringify(segment.text),
+        expected.slice(1),
+        "code" in segment ? segment.code : JSON.stringify(text),
       ])
   }
   return { handler, params, renamed }
 }
 
-export const readAddress = (
-  checker: ts.TypeChecker,
-  node: ts.Expression,
-): Address => {
-  const expressions: ts.Expression[] = []
-  const pattern = readPieces(checker, node)
-    .map((piece) =>
-      typeof piece === "string" ? piece : `\0${expressions.push(piece) - 1}\0`,
-    )
-    .join("")
-  return { node, pattern, expressions }
-}
-
-const HOLE = /\0(\d+)\0/g
-
-const show = (pattern: string, { expressions }: Address) =>
-  pattern.replace(
-    HOLE,
-    (_, index: string) => `\${${expressions[Number(index)]!.getText()}}`,
-  )
-
-/** Whether a generated handler, which answers any host and prefix, could take the calls of another. */
-export const wouldCatch = (
-  { path }: Generated,
-  own: Address,
-  other: Address,
-) => {
-  const described = path.slice(1).split("/").toReversed()
-  const prefixOf = (address: Address) =>
-    show(
-      address.pattern.split("/").slice(0, -described.length).join("/"),
-      address,
-    )
-  const [prefix, otherPrefix] = [prefixOf(own), prefixOf(other)]
-  if (prefix === "*" || prefix === otherPrefix) return false
-  // Within one API, no id is a word of its addresses.
-  const isSameApi = otherPrefix.startsWith(`${prefix}/`)
-  const segments = other.pattern.split("/").toReversed()
-  for (const [index, expected] of described.entries()) {
-    const segment = segments[index]
-    if (segment === undefined) return false
-    const holes = [...segment.matchAll(HOLE)].map(
-      ([, hole]) => other.expressions[Number(hole)]!,
-    )
-    // What is not one plain segment can stand for the whole rest.
-    if (/[?*()+]/.test(segment) || !holes.every(isId)) return true
-    const isKnown = holes.length === 0 && !segment.startsWith(":")
-    if (
-      !expected.startsWith(":") &&
-      segment !== expected &&
-      (isKnown || isSameApi)
-    )
-      return false
-  }
-  return true
-}
-
-/** Finds the generated handler of an address, or says why there is none. */
+/** Finds the generated handler that answers the same calls, or says why there is none. */
 export const matchAddress = (
   checker: ts.TypeChecker,
   method: string,
-  address: Address,
-  { handlers, bases }: { handlers: Generated[]; bases: string[] },
+  address: ts.Expression,
+  handlers: Generated[],
 ): Match | string => {
-  const { node, pattern, expressions } = address
-  const shown = show(pattern, address)
-  const base = bases
-    .toSorted((a, b) => b.length - a.length)
-    .find((known) =>
-      pattern.startsWith(
-        `${known.includes("://") || !pattern.startsWith("*") ? "" : "*"}${known}/`,
-      ),
-    )
-  if (base === undefined)
-    return `\`${shown}\` is not under ${bases.map((known) => `"${known}"`).join(" or ")}`
-  const path = pattern.replace(/^\*/, "").slice(base.length)
-  if (/[?*()+]/.test(path)) return `\`${shown}\` is not a plain address`
-
-  const segments: Segment[] = []
-  for (const text of path.slice(1).split("/")) {
-    const whole = /^\0(\d+)\0$/.exec(text)
-    if (!whole) {
-      if (text.includes("\0")) return `\`${shown}\` cuts a segment in two`
-      segments.push(text.startsWith(":") ? { name: text.slice(1) } : { text })
-      continue
-    }
-    const expression = expressions[Number(whole[1])]!
-    const code = expression.getText()
-    if (!isId(expression))
-      return `\`${shown}\` holds \`${code}\`, whose value is unknown`
-    const written = initializerOf(checker, expression)
-    if (meansTheSame(checker, expression, node)) segments.push({ code })
-    else if (written && ts.isStringLiteralLike(written))
-      segments.push({ text: written.text })
-    else return `\`${shown}\` holds \`${code}\`, which comes from elsewhere`
-  }
+  const holes: string[] = []
+  let unknown: string | undefined
+  const pattern = readPieces(checker, address)
+    .map((piece) => {
+      if (typeof piece === "string") return piece
+      const code = piece.getText()
+      if (!isId(piece)) unknown ??= code
+      return `\0${holes.push(code) - 1}\0`
+    })
+    .join("")
+  const shown = pattern.replace(
+    /\0(\d+)\0/g,
+    (_, index: string) => `\${${holes[Number(index)]}}`,
+  )
+  if (unknown)
+    return `\`${shown}\` holds \`${unknown}\`, which may change or is unknown`
+  if (/[?*()+]/.test(pattern.slice(1)))
+    return `\`${shown}\` is not a plain address`
+  const segments = pattern.split("/").map((text): Segment => {
+    const hole = /^\0(\d+)\0$/.exec(text)
+    return hole ? { code: holes[Number(hole[1])]! } : { text }
+  })
+  if (segments.some((segment) => "text" in segment && /\0/.test(segment.text)))
+    return `\`${shown}\` cuts a segment in two`
 
   const matches = handlers
     .filter((handler) => handler.method === method)
@@ -224,6 +129,6 @@ export const matchAddress = (
     .toSorted((a, b) => a.params.length - b.params.length)
   return (
     matches[0] ??
-    `The API has no ${method.toUpperCase()} \`${shown.replace(/^\*/, "")}\``
+    `no generated handler answers just ${method.toUpperCase()} \`${shown}\``
   )
 }

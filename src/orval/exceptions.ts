@@ -34,7 +34,10 @@ const renamesSince = (folder: string, commit: string) =>
       }),
   )
 
-/** Refuses a count above the one a file had, under the name it had then. */
+/**
+ * Refuses a count above the one a file had, under the name it had then. Each is used once. A file
+ * that could write whole handlers may write answers instead: what `lyro-orval rewrite` leaves of them.
+ */
 const refuseGrowth = (
   folder: string,
   commit: string,
@@ -42,15 +45,20 @@ const refuseGrowth = (
   after: Exceptions,
 ) => {
   const renames = renamesSince(folder, commit)
-  const grown = Object.entries(after).flatMap(([rule, counts]) =>
-    Object.entries(counts).flatMap(([file, count]) => {
-      const allowed =
-        before[rule]?.[file] ?? before[rule]?.[renames.get(file) ?? ""] ?? 0
+  const grown = Object.entries(after).flatMap(([rule, counts]) => {
+    const left = { ...before[rule] }
+    if (rule === "answers-from-fixtures")
+      for (const file of Object.keys(before["no-handwritten-handlers"] ?? {}))
+        left[file] = Infinity
+    return Object.entries(counts).flatMap(([file, count]) => {
+      const name = file in left ? file : (renames.get(file) ?? file)
+      const allowed = left[name] ?? 0
+      left[name] = 0
       return count > allowed
         ? [`- ${file} has ${count} of lyrolab/${rule}, and may have ${allowed}`]
         : []
-    }),
-  )
+    })
+  })
   if (grown.length > 0)
     throw new Error(`The list of exceptions only shrinks:\n${grown.join("\n")}`)
 }

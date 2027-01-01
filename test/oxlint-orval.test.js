@@ -142,6 +142,7 @@ test("answers-from-fixtures", () => {
       `import { respond } from "@lyrolab/frontend-shared/orval/testing"; ${FIND} getNotesControllerFindMockHandler(respond(Response.json({ id: "1" })))`,
       `import * as testing from "@lyrolab/frontend-shared/orval/testing"; ${FIND} getNotesControllerFindMockHandler(testing.respond(202, { id: "1" }))`,
       `${FIND} getNotesControllerFindMockHandler(() => Promise.resolve({ id: "1" }))`,
+      `${FIND} getNotesControllerFindMockHandler(structuredClone({ id: "1" }))`,
       `${FIND} getNotesControllerFindMockHandler(undefined)`,
       `import { getNotesMock } from ${GENERATED}; setupServer(...getNotesMock())`,
       `import { getNotesMock as every } from ${GENERATED}; setupServer(...every())`,
@@ -151,6 +152,7 @@ test("answers-from-fixtures", () => {
     good: [
       `${FIND} ${FIXTURE} getNotesControllerFindMockHandler(note())`,
       `${FIND} ${FIXTURE} getNotesControllerFindMockHandler(note({ title: "Milk", author: { name: "Ada" } }), { once: true })`,
+      `${FIND} ${FIXTURE} getNotesControllerFindMockHandler(structuredClone(note()))`,
       `${FIND} ${FIXTURE} getNotesControllerFindMockHandler([])`,
       `${FIND} ${FIXTURE} getNotesControllerFindMockHandler([note(), note({ id: "2" })])`,
       `${FIND} ${FIXTURE} getNotesControllerFindMockHandler(["1", "2"].map((id) => note({ id })))`,
@@ -269,12 +271,16 @@ test("the list of exceptions lets what it counts pass, no more and no less", () 
         "src/same.test.ts": 2,
         "src/more.test.ts": 1,
         "src/fewer.test.ts": 3,
+        "src/inner/same.test.ts": 2,
       },
     }),
     // A second list, which nobody would look at.
     "src/lint-exceptions.json": JSON.stringify({
       "no-handwritten-handlers": { "new.test.ts": 2 },
     }),
+    // Nor does a package of its own make another project.
+    "src/inner/package.json": `{ "type": "module" }`,
+    "src/inner/same.test.ts": bad,
     "src/new.test.ts": bad,
     "src/same.test.ts": bad,
     "src/more.test.ts": bad,
@@ -283,6 +289,7 @@ test("the list of exceptions lets what it counts pass, no more and no less", () 
   const messages = (file) =>
     reports.filter((report) => report.file === file).map((r) => r.message)
   assert.deepEqual(messages("src/same.test.ts"), [])
+  assert.deepEqual(messages("src/inner/same.test.ts"), [])
   assert.equal(messages("src/new.test.ts").length, 2)
   assert.equal(messages("src/more.test.ts").length, 2)
   assert.match(

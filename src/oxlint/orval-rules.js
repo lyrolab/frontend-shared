@@ -136,8 +136,9 @@ const isWritten = (context, expression) => {
       )
     case "CallExpression": {
       const callee = unwrap(node.callee)
-      if (callee.type !== "MemberExpression") return false
       const [first, second] = node.arguments
+      if (callee.name === "structuredClone") return check(first)
+      if (callee.type !== "MemberExpression") return false
       switch (`${callee.object.name}.${memberName(callee)}`) {
         // Of a whole response, only a refusal may say its own.
         case "Response.json":

@@ -79,6 +79,11 @@ export const assignedTo = (
     )
     .map(({ right }) => right)
 
+export const isInlineFunction = (
+  node: ts.Node,
+): node is ts.ArrowFunction | ts.FunctionExpression =>
+  ts.isArrowFunction(node) || ts.isFunctionExpression(node)
+
 /** What a function returns, as its own statements say. */
 export const returnsOf = (fn: ts.FunctionLikeDeclaration) => {
   const { body } = fn

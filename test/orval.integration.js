@@ -22,17 +22,20 @@ const root = join(import.meta.dirname, "..")
 const folder = mkdtempSync(join(import.meta.dirname, ".orval-"))
 const web = join(folder, "web")
 
-const run = (command, ...args) => {
+const runWith = (env, command, ...args) => {
   const { status, stdout, stderr } = spawnSync(command, args, {
     cwd: web,
     encoding: "utf8",
     env: {
       ...process.env,
       PATH: join(root, "node_modules/.bin") + delimiter + process.env.PATH,
+      ...env,
     },
   })
   return { status, output: stdout + stderr }
 }
+
+const run = (...command) => runWith({}, ...command)
 
 const succeed = (...command) => {
   const { status, output } = run(...command)
@@ -77,6 +80,7 @@ test("the generated client compiles, asks for the key of an identity, and holds 
   succeed("tsc", "--noEmit")
   const handlers = read("src/api/generated/notes/notes.msw.ts")
   assert.doesNotMatch(handlers, /faker/)
+  assert.match(handlers, /"\*\/api\/v1\/notes\/:noteId"/)
   assert.match(
     read("src/api/generated/model/noteStatus.ts"),
     /InReview: "in_review"/,
@@ -106,6 +110,15 @@ test("`lyro-orval check` refuses a committed client Orval would write otherwise"
   write(notes, `${current}\nexport const mine = 1\n`)
   commit("edited")
   refuses(notes)
+
+  git("rm", "--quiet", "--cached", `web/${notes}`)
+  git("commit", "--quiet", "--message", "never added")
+  git("config", "status.showUntrackedFiles", "no")
+  refuses(notes)
+  const check = [process.execPath, join(root, "dist/orval/bin.js"), "check"]
+  const outside = runWith({ GIT_DIR: join(folder, "nowhere") }, ...check)
+  assert.equal(outside.status, 1)
+  assert.match(outside.output, /git status failed:\nfatal: not a git repo/)
   commit("generated again")
 
   const description = join(folder, "backend/openapi.json")
@@ -145,11 +158,19 @@ server.use(
   "an address in pieces": {
     from: `const NOTE = { id: "note-7" }
 const API = "*/api/v1"
-const path = \`\${API}/notes/\${NOTE.id}\`
+const ID = "note-8"
+const path = \`\${API}/notes/\${ID}\`
 
-server.use(http.delete(path, () => new HttpResponse(null, { status: 204 })))
+server.use(
+  http.delete(path, () => new HttpResponse(null, { status: 204 })),
+  http.get(\`\${API}/notes/\${NOTE.id}\`, () => HttpResponse.error()),
+)
 `,
-    to: [`{ noteId: NOTE.id }`, `getNotesControllerRemoveMockHandler(nothing)`],
+    to: [
+      `{ noteId: "note-8" }`,
+      `getNotesControllerRemoveMockHandler(nothing)`,
+      `{ noteId: NOTE.id }`,
+    ],
   },
   "a constant that can still change": {
     from: `const ME = { name: "Lin", locale: "en" as const }
@@ -259,15 +280,39 @@ server.use(http.get("*/api/v1/me", () => HttpResponse.json({ ...me, name: "Kay" 
   },
 }
 
+/** Handlers whose answer stays, each with the reason it gives. */
+const unfinished = {
+  "an answer that lacks fields": [
+    `http.get(address, () => HttpResponse.json({ id: "1", title: "Milk" } as NoteDto))`,
+    /the fixture `note` gives `status`, which this answer leaves out/,
+  ],
+  "a copy of one": [
+    `http.get(address, () => HttpResponse.json(structuredClone({ id: "1" } as NoteDto)))`,
+    /which this answer leaves out/,
+  ],
+  "an answer of a helper": [
+    `http.get(address, () => made())`,
+    /`made` makes the whole answer, and may write it/,
+  ],
+  "an answer with another status": [
+    `getNotesControllerFindMockHandler(respond(202, { id: "1" }))`,
+    /it goes with another status than the usual one/,
+  ],
+}
+
 /** Handlers it leaves, each with the reason it gives. */
 const left = {
-  "a handler that would take the calls of another host": [
-    `http.get("*/api/v1/me", () => HttpResponse.error()), http.get("https://files.test/v1/me", () => HttpResponse.error())`,
-    /any host and prefix, so it could take the calls of `GET "https:\/\/files\.test\/v1\/me"`/,
+  "an address that catches more than the generated one": [
+    `http.get("*/v1/me", () => HttpResponse.error())`,
+    /no generated handler answers just GET `\*\/v1\/me`/,
   ],
-  "a handler that would take the calls of a longer address": [
-    `http.get("*/api/v1/me", () => HttpResponse.error()), http.get("*/api/v1/teams/:id/v1/me", () => HttpResponse.error())`,
-    /could take the calls of/,
+  "an address that catches less than the generated one": [
+    `http.get("/api/v1/me", () => HttpResponse.error())`,
+    /no generated handler answers just GET `\/api\/v1\/me`/,
+  ],
+  "an address made of what can change": [
+    `...[{ id: "1" }].map((note) => { const path = \`*/api/v1/notes/\${note.id}\`; note.id = "2"; return http.get(path, () => HttpResponse.error()) })`,
+    /holds `path`, which may change or is unknown/,
   ],
   "a method read by its name": [
     `http["get"]("*/api/v1/me", () => HttpResponse.error())`,
@@ -275,15 +320,15 @@ const left = {
   ],
   "an address of another company": [
     `http.get("https://files.test/v1/me", () => HttpResponse.json({}))`,
-    /is not under/,
+    /no generated handler answers just/,
   ],
   "an address the API does not have": [
     `http.get("*/api/v1/tags", () => HttpResponse.json([]))`,
-    /The API has no GET `\/api\/v1\/tags`/,
+    /no generated handler answers just GET `\*\/api\/v1\/tags`/,
   ],
   "an address with a part only known later": [
     `...["a", "b"].map((name) => http.get(\`*/api/v1/\${name}\`, () => HttpResponse.json([])))`,
-    /holds `name`, whose value is unknown/,
+    /holds `name`, which may change or is unknown/,
   ],
   "an address with a pattern": [
     `http.get("*/api/v1/notes/*", () => HttpResponse.json([]))`,
@@ -327,12 +372,42 @@ describe("lyro-orval rewrite", () => {
   let output
   const fileOf = (kind, index) => `test/${kind}-${index}.ts`
 
+  const scope = "test/scope.test.ts"
+
   const mine = `export const notePage = { items: [] }\n`
 
   before(() => {
     write("fixtures/notePage.ts", mine)
     for (const [index, { from }] of Object.values(rewritten).entries())
       write(fileOf("rewritten", index), IMPORTS + from)
+    for (const [index, [handler]] of Object.values(unfinished).entries())
+      write(
+        fileOf("unfinished", index),
+        `import { respond } from "@lyrolab/frontend-shared/orval/testing"
+import type { NoteDto } from "@/api/generated/model"
+import { getNotesControllerFindMockHandler } from "@/api/generated/notes/notes.msw"
+${IMPORTS}const address = "*/api/v1/notes/:noteId"
+export const made = () => HttpResponse.json({ id: "1" } as NoteDto)
+server.use(${handler})
+`,
+      )
+    write(
+      "test/others.ts",
+      `import { http, HttpResponse } from "msw"
+export const other = http.get("*/other/v1/me", () => HttpResponse.json("other"))
+`,
+    )
+    write(
+      scope,
+      `import { expect, it } from "vitest"
+import { other } from "./others"
+${IMPORTS}it("leaves the calls of another prefix", async () => {
+  server.use(http.get("*/api/v1/me", () => HttpResponse.error()), other)
+  const answer = await fetch("http://localhost/other/v1/me")
+  expect(await answer.json()).toBe("other")
+})
+`,
+    )
     for (const [index, [handler]] of Object.values(left).entries())
       write(fileOf("left", index), `${IMPORTS}server.use(${handler})\n`)
     const result = lyroOrval("rewrite")
@@ -356,7 +431,8 @@ describe("lyro-orval rewrite", () => {
     test(`leaves and lists ${name}`, () => {
       const file = fileOf("left", index)
       assert.equal(read(file), `${IMPORTS}server.use(${handler})\n`)
-      const [, listed] = output.split(`${file}:5`)
+      // Once with its address, then with the reason.
+      const [, , listed] = output.split(`${file}:5  `)
       assert.match(listed ?? output, reason)
     })
 
@@ -383,10 +459,31 @@ export const me = (overrides: Partial<MeDto> = {}): MeDto => ({
     succeed("tsc", "--noEmit")
   })
 
-  test("says how much it did, and lists all the rest", () => {
-    assert.match(output, /13 of 30 handlers rewritten/)
-    const listed = output.match(/^test\/left-.*\n {2}left: /gm)
-    assert.equal(listed.length, 30 - 13)
+  test("a rewritten handler takes no call of another prefix", () => {
+    assert.match(read(scope), /getGetMeMockHandler\(networkFailure\)/)
+    succeed("vitest", "--run", scope)
+  })
+
+  /** The handlers of a group, as the command lists them. */
+  const group = (from, title) =>
+    from.split(new RegExp(`^${title}.*\n`, "m"))[1].split(/^\S/m)[0]
+
+  test("counts a handler whose answer stays apart, and lists it again the next time", () => {
+    const whole = Object.keys(left).length + 1
+    // And the page of notes above.
+    const parts = Object.keys(unfinished).length + 1
+    assert.match(output, new RegExp(`^Generated, .*: ${parts} of `, "m"))
+    assert.match(output, new RegExp(`^Left .*: ${whole} of `, "m"))
+    const again = lyroOrval("rewrite").output
+    for (const [index, [, reason]] of Object.values(unfinished).entries())
+      for (const from of [output, again]) {
+        const listed = group(from, "Generated").split(
+          `\n    ${fileOf("unfinished", index)}:`,
+        )[1]
+        assert.match(listed.split("\n")[0], reason)
+      }
+    const totals = (from) => from.match(/\d+ of \d+ handlers$/gm)
+    assert.deepEqual(totals(again), totals(output))
   })
 })
 
@@ -396,7 +493,8 @@ describe("lyro-orval exceptions", () => {
 
   before(() => {
     for (const file of readdirSync(join(web, "test")))
-      if (/^(left|rewritten)-/.test(file)) rmSync(join(web, "test", file))
+      if (/^(left|rewritten|unfinished)-|^(others|scope)\./.test(file))
+        rmSync(join(web, "test", file))
     commit("base")
     write("test/one.ts", old)
     write("test/two.ts", old)
@@ -443,6 +541,34 @@ describe("lyro-orval exceptions", () => {
       LIST,
       JSON.stringify({ "no-handwritten-handlers": { "test/new.ts": 1 } }),
     )
+
+  test("counts an old file once, when it moves and comes back", () => {
+    rmSync(join(web, "test/new.ts"))
+    commit("moved")
+    renameSync(join(web, "test/moved.ts"), join(web, "test/again.ts"))
+    git("add", ".")
+    write("test/moved.ts", old)
+    assert.equal(lyroOrval("exceptions").status, 1)
+    const counts = { "test/again.ts": 1, "test/moved.ts": 1 }
+    write(LIST, JSON.stringify({ "no-handwritten-handlers": counts }))
+    assert.match(since().output, /moved\.ts has 1 .*, and may have 0/)
+    git("rm", "--quiet", "--force", "web/test/again.ts")
+    git("checkout", "HEAD", "--", ".")
+    write("test/new.ts", old)
+  })
+
+  test("holds the answers that stay when a file's handlers become generated ones", () => {
+    const answered = `import { getGetMeMockHandler } from "@/api/generated/me/me.msw"\n\nexport const handlers = [getGetMeMockHandler({ name: "Ada", locale: "en" }), getGetMeMockHandler({ name: "Lin", locale: "en" })]\n`
+    rmSync(join(web, "test/new.ts"))
+    write("test/moved.ts", answered)
+    assert.match(lyroOrval("exceptions").output, /holds 2 exceptions/)
+    assert.equal(since().status, 0)
+    succeed("oxlint")
+    write("test/new.ts", answered)
+    assert.match(lyroOrval("exceptions").output, /new\.ts has 2 .* have 0/)
+    git("checkout", "HEAD", "--", ".")
+    write("test/new.ts", old)
+  })
 
   test("refuses one added by hand", () => {
     rmSync(join(web, "test/moved.ts"))

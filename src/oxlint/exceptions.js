@@ -1,6 +1,6 @@
 import process from "node:process"
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { join, relative } from "node:path"
 
 /** How many reports of each rule each file keeps: `{ "no-old-client": { "src/a.ts": 2 } }`. */
 export const EXCEPTIONS_FILE = "lint-exceptions.json"
@@ -17,15 +17,10 @@ const readList = (file) => {
   return lists.get(file).list
 }
 
-/** The exceptions of a file, from the list beside its project's `package.json`. */
-const allowedIn = (filename, rule) => {
-  let folder = dirname(filename)
-  while (!existsSync(join(folder, "package.json"))) {
-    if (dirname(folder) === folder) return 0
-    folder = dirname(folder)
-  }
-  const file = join(folder, EXCEPTIONS_FILE)
-  const name = relative(folder, filename).replaceAll("\\", "/")
+/** The exceptions of a file, from the one list: in the folder Oxlint runs in, as `lyro-orval` has it. */
+const allowedIn = ({ cwd, filename }, rule) => {
+  const file = join(cwd, EXCEPTIONS_FILE)
+  const name = relative(cwd, filename).replaceAll("\\", "/")
   return existsSync(file) ? (readList(file)[rule]?.[name] ?? 0) : 0
 }
 
@@ -42,7 +37,7 @@ export const withExceptions = (name, rule) => ({
       }),
     )
     const exit = (program) => {
-      const allowed = allowedIn(context.filename, name)
+      const allowed = allowedIn(context, name)
       const { length } = reports
       if (length > allowed)
         for (const report of reports)
