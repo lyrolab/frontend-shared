@@ -10,8 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { startAccountAction } from "./actions.js"
 import { createAuthCallbackHandler } from "./callback.js"
 
-const authority = "https://identity.example/realms/quest"
-const callbackUrl = "https://quest.example/auth/callback"
+const authority = "https://identity.example/realms/example"
+const callbackUrl = "https://app.example/auth/callback"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -24,7 +24,7 @@ const transaction = async (response_mode: "query" | "fragment" = "query") => {
   const manager = new UserManager(
     {
       authority,
-      client_id: "quest-player",
+      client_id: "example-player",
       redirect_uri: callbackUrl,
       response_type: "code",
       response_mode,
@@ -50,7 +50,7 @@ const transaction = async (response_mode: "query" | "fragment" = "query") => {
     ui_locales: "fr",
     nonce: "synthetic-test-nonce",
     url_state: "caller-url-state",
-    extraQueryParams: { theme: "quest" },
+    extraQueryParams: { theme: "example" },
   })
   const request = new URL(navigate.mock.calls[0]![0].url)
   return { manager, store, request, state }
@@ -101,12 +101,12 @@ describe("AIA with the real OIDC client", () => {
       const user = await complete(callback)
 
       expect(request.pathname).toBe(
-        "/realms/quest/protocol/openid-connect/auth",
+        "/realms/example/protocol/openid-connect/auth",
       )
       expect(request.searchParams.get("kc_action")).toBe("UPDATE_PROFILE")
       expect(request.searchParams.get("redirect_uri")).toBe(callbackUrl)
       expect(request.searchParams.get("ui_locales")).toBe("fr")
-      expect(request.searchParams.get("theme")).toBe("quest")
+      expect(request.searchParams.get("theme")).toBe("example")
       expect(request.searchParams.get("code_challenge_method")).toBe("S256")
       expect(request.searchParams.get("code_challenge")).toBeTruthy()
       expect(opaqueState).not.toContain("returnTo")

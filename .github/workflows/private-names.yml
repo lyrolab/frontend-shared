@@ -1,0 +1,17 @@
+name: Private names
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  private-names:
+    # The version on main, so that a pull request never runs its own.
+    uses: lyrolab/frontend-shared/.github/workflows/reusable-private-names.yml@main
+    secrets:
+      PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}

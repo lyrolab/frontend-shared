@@ -1,0 +1,37 @@
+name: Reusable private names
+
+on:
+  workflow_call:
+    secrets:
+      PRIVATE_NAMES:
+        description: One name per line. Without it, the check says so and passes.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Search for private names
+    runs-on: ubuntu-latest
+    steps:
+      # Read as text only: nothing in this directory is run.
+      - name: Checkout the repository to search
+        uses: actions/checkout@v4
+        with:
+          path: searched
+          persist-credentials: false
+
+      - name: Checkout the check, at the version of this workflow
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: check
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Search
+        run: node check/scripts/private-names.mjs searched
+        env:
+          PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
