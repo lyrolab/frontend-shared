@@ -5,3 +5,5 @@ dist/
 .DS_Store
 .screens
 test/.e2e-*
+test/.orval-*
+test/orval-app/web/src/api/generated

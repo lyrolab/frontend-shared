@@ -350,6 +350,7 @@ export default defineConfig(
 | Option      | Default | Purpose                                                                                           |
 | ----------- | ------- | ------------------------------------------------------------------------------------------------- |
 | `overrides` | `[]`    | Extra Oxlint overrides appended after the preset's. `excludeFiles` narrows an override's `files`. |
+| `orval`     | `false` | One generated client, and fake data in one folder. See [Lint rules](#lint-rules).                 |
 
 The preset turns on Oxlint's `correctness` category and the native ports of the ESLint preset:
 `@eslint/js` and `typescript-eslint` recommended (`typeChecked` adds the type-aware rules and
@@ -419,6 +420,195 @@ adding to it. Defaults (`CI` set / unset):
 | `projects`                | `setup` (`*.setup.ts`), `chromium` (Desktop Chrome, 1280x800) depending on `setup`                                            |
 
 See the E2E section of [`GUIDELINES.md`](./GUIDELINES.md#72-end-to-end-e2e) for the conventions.
+
+### API client (`lyro-orval`)
+
+Everything between an app and its API comes from the API's own description, with [Orval](https://orval.dev): the types, the calls, the React Query hooks, and the MSW handlers of the tests. Install the optional peer: `pnpm add -D orval`. An app gives the path of its axios instance, and nothing else:
+
+```ts
+// orval.config.ts
+import { lyrolabOrval } from "@lyrolab/frontend-shared/orval"
+
+export default lyrolabOrval("src/lib/http.ts")
+```
+
+```jsonc
+// package.json
+"scripts": {
+  "api:generate": "orval",
+  // In CI: fails when the committed client is not the description's.
+  "api:check": "orval && git add -N src/api/generated && git diff --exit-code src/api/generated"
+}
+```
+
+It reads the `openapi.json` committed in the back-end package (`packages/backend`, `apps/backend`, `backend`, `server`…) and writes `src/api/generated`, to commit as it is: a folder per API tag, with its calls, hooks and handlers, and `model/` for the types. It comes formatted, and the [lint rules](#lint-rules) leave it alone. The file of the axios instance exports it by default, or is the only `axios.create` it exports. Its base address is what comes before the paths of the description.
+
+| Option     | Default                                | Purpose                                                                                |
+| ---------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
+| `input`    | `openapi.json` in the back-end package | Another description.                                                                   |
+| `output`   | `src/api/generated`                    | Another folder.                                                                        |
+| `override` | none                                   | Orval's own [`override`](https://orval.dev/reference/configuration/output), if needed. |
+
+The result is a function that gives Orval's configuration. An app with two APIs gives each its name:
+
+```ts
+const app = lyrolabOrval("src/lib/http.ts")
+const payments = lyrolabOrval("src/lib/paymentsHttp.ts", {
+  input: "../payments/openapi.json",
+  output: "src/api/payments",
+})
+
+export default () => ({ app: app().api, payments: payments().api })
+```
+
+#### Calls
+
+A call and a hook return the answer's data, and a refusal is an `AxiosError` typed by the description. React Query cancels the calls of a screen that goes away.
+
+```ts
+const { data: note } = useNotesControllerFind(noteId)
+const same = await notesControllerFind(noteId)
+```
+
+One call may have its own options, as its last argument or as `request` in a hook's: those of axios, and two more. They never reach another call, even one made at the same time.
+
+```ts
+await notesControllerFind(noteId, { identity: null }) // a visitor
+useNotesControllerFind(noteId, {
+  request: { identity: () => staffToken(), headers: { "X-Shop": shop } },
+  query: { queryKey: ["staff", ...getNotesControllerFindQueryKey(noteId)] },
+})
+await notesControllerRecent({
+  validateStatus: (status) => status === 200 || status === 304,
+  onResponse: ({ headers }) => keep(headers.etag),
+})
+```
+
+- `identity` is a token, a function that gets one each time the call leaves, or `null` for nobody. It wins over the axios instance and its interceptors. Without it, the instance says who calls.
+- React Query keeps one answer per key, and the key is the address: two identities that read the same address need a `queryKey` each.
+- `null` sends no `Authorization` and no cookie to another origin. A browser always sends the cookies of the page's own origin.
+
+#### Tests
+
+Fake data lives in one folder, `fixtures/`, beside `src/`. A fixture is a function that gives a whole answer, and takes what this test is about:
+
+```ts
+// fixtures/note.ts
+import type { NoteDto } from "@/api/generated/model"
+
+export const note = (overrides: Partial<NoteDto> = {}): NoteDto => ({
+  id: "note-1",
+  title: "Buy milk",
+  status: "draft",
+  ...overrides,
+})
+```
+
+A test gives it to the handler of the operation. Nobody writes an address, a method or a status:
+
+```tsx
+import {
+  nothing,
+  respond,
+  withParams,
+} from "@lyrolab/frontend-shared/orval/testing"
+
+it("says why it could not delete a note", async () => {
+  server.use(
+    getNotesControllerFindMockHandler(note({ title: "Call the bank" })),
+    getNotesControllerRemoveMockHandler(
+      respond(409, problem({ status: 409, code: "note_changed" })),
+    ),
+  )
+  open()
+  await user.click(await screen.findByRole("button", { name: "Delete" }))
+  expect(
+    await screen.findByText("Someone else changed this note."),
+  ).toBeVisible()
+})
+```
+
+`note` and `problem` are fixtures. A handler also takes a function of the request, which returns the answer.
+
+| Helper                         | The handler…                                                                                             |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `respond(404, body?)`          | refuses, or answers with any other status than the usual one. `{ headers }` comes third.                 |
+| `return respond(409)()`        | does so from within its function.                                                                        |
+| `respondWith(({ request }) =>` | answers with the `Response` that a helper of the project makes.                                          |
+| `networkFailure`               | never gets an answer through.                                                                            |
+| `nothing`                      | answers a call that has no body, such as a 204.                                                          |
+| `withParams({ noteId }, …)`    | is for the calls whose address has these parameters. The others go to the handler given before this one. |
+
+The tests' server checks each answer against the description, with the rules of `lyro-screens`: an answer the API never gives fails the test that gave it. A refusal with a body needs one in the description, and a server error needs no description at all. `respond` sends a body that has a `title` and a `status` as `application/problem+json`, any other as `application/json`; its `headers` may say otherwise.
+
+```ts
+// test/server.ts
+import { checkAnswers } from "@lyrolab/frontend-shared/orval/contract"
+
+afterEach(checkAnswers(server)) // before `server.resetHandlers()`
+```
+
+`checkAnswers(server, { contract, prefix })` takes another description, or a list of them, and another prefix than `/api`, with its origin if need be.
+
+#### Lint rules
+
+In the [Oxlint preset](#oxlint-oxlintconfigts):
+
+```ts
+lyrolabFrontend({
+  orval: { http: "src/lib/http.ts", oldClient: "src/clients/backend-client" },
+})
+```
+
+| Rule                              | Refuses                                                                                        |
+| --------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `lyrolab/no-handwritten-handlers` | `http` and `HttpResponse` of MSW                                                               |
+| `lyrolab/answers-from-fixtures`   | a generated handler without an answer, or with one written on the spot                         |
+| `lyrolab/no-mocked-client`        | `vi.mock` of the client, of the axios instance, or of a module that reads the API through them |
+| `lyrolab/no-old-client`           | an import of `oldClient`                                                                       |
+
+They see through renamed imports, `import * as`, `import()` and re-exports. `fixtures/` is exempt from the first two: the handlers of another company's API are written there. Any other module may still be replaced with `vi.mock`.
+
+| Option      | Default             | Purpose                                                                       |
+| ----------- | ------------------- | ----------------------------------------------------------------------------- |
+| `http`      | none                | The file of the axios instance.                                               |
+| `client`    | `src/api/generated` | The generated client, a folder or a package, or a list.                       |
+| `oldClient` | none                | The client the project leaves, a folder or a package, or a list.              |
+| `fixtures`  | `fixtures`          | The folder of fake data.                                                      |
+| `folders`   | every file          | Globs of the files under the rules, while a project turns them on bit by bit. |
+
+The rules cover every file the linter reads. The `screens.ts` of a feature folder in another package are under those of that package's own configuration: give it the same `orval` option, with the client and the fixtures as paths from there (`../frontend/fixtures`) or as packages.
+
+**A project with a past** starts with the list of what it does today:
+
+```bash
+pnpm lyro-orval exceptions                      # writes lint-exceptions.json, to commit
+pnpm lyro-orval exceptions --since origin/main  # in CI: fails when a count went up
+```
+
+It counts the errors of each file under each rule. The linter accepts that many, no more. It refuses fewer too, and the same command then lowers the list. The command never adds an exception to a list it finds. An empty list is the end: remove the file.
+
+#### Rewriting handlers
+
+`lyro-orval rewrite` turns the handwritten handlers of a project into the generated ones, and the answers written on the spot into fixtures:
+
+```ts
+http.get("*/api/notes/:id", () =>
+  HttpResponse.json({ id: "1", title: "Call the bank", status: "draft" }),
+)
+// becomes
+getNotesControllerFindMockHandler(note({ id: "1", title: "Call the bank" }))
+```
+
+```bash
+pnpm lyro-orval rewrite --dry-run               # what it would do
+pnpm lyro-orval rewrite test/notes.test.tsx     # these files; every file of the project by default
+pnpm lyro-orval rewrite --base https://api.test # what comes before the paths, /api by default
+```
+
+An answer keeps every field that differs from the fixture's, and every value the test names again. The script compiles the result: what no longer does goes back to what it was. It leaves alone what it is unsure of, and lists it with the reason: an address it cannot read or that the API does not have, another status than the description's, headers, a handler that lets calls through, an answer that lacks a field.
+
+Before running it, move the types the tests use to those of the new client (`@/api/generated/model`): an answer typed by the old client often does not fit the new one. After it, run the tests.
 
 ### Screens (`lyro-screens`)
 

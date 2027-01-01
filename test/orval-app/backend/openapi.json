@@ -1,0 +1,309 @@
+{
+  "openapi": "3.0.0",
+  "info": { "title": "Notes", "version": "1.0" },
+  "paths": {
+    "/v1/notes": {
+      "get": {
+        "operationId": "NotesController_list",
+        "tags": ["notes"],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": { "$ref": "#/components/schemas/NoteStatus" }
+            }
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "nullable": true }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/NotePageDto" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "NotesController_create",
+        "tags": ["notes"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateNoteDto" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/NoteDto" }
+              }
+            }
+          },
+          "422": {
+            "description": "",
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDto" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/notes/recent": {
+      "get": {
+        "operationId": "NotesController_recent",
+        "tags": ["notes"],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/NoteDto" }
+                }
+              }
+            }
+          },
+          "304": { "description": "" }
+        }
+      }
+    },
+    "/v1/notes/{noteId}": {
+      "get": {
+        "operationId": "NotesController_find",
+        "tags": ["notes"],
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/NoteDto" }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDto" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "NotesController_remove",
+        "tags": ["notes"],
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "" },
+          "409": {
+            "description": "",
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDto" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/notes/{noteId}/picture": {
+      "get": {
+        "operationId": "PicturesController_read",
+        "tags": ["note pictures"],
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "image/webp": {
+                "schema": { "type": "string", "format": "binary" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "PicturesController_write",
+        "tags": ["note pictures"],
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["files"],
+                "properties": {
+                  "files": {
+                    "type": "array",
+                    "items": { "type": "string", "format": "binary" }
+                  },
+                  "caption": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "202": { "description": "" } }
+      }
+    },
+    "/v1/me": {
+      "get": {
+        "operationId": "getMe",
+        "tags": ["me"],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MeDto" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "NoteStatus": {
+        "type": "string",
+        "enum": ["draft", "in_review", "published"]
+      },
+      "NoteAuthorDto": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" }
+        }
+      },
+      "NoteDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "archivedAt",
+          "author",
+          "reviewer",
+          "priority"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "$ref": "#/components/schemas/NoteStatus" },
+          "archivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "author": { "$ref": "#/components/schemas/NoteAuthorDto" },
+          "reviewer": {
+            "nullable": true,
+            "allOf": [{ "$ref": "#/components/schemas/NoteAuthorDto" }]
+          },
+          "priority": {
+            "type": "string",
+            "enum": ["low", "high"],
+            "nullable": true
+          },
+          "link": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/NoteAuthorDto" },
+              { "enum": [null], "nullable": true }
+            ]
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": { "type": "number" }
+          }
+        }
+      },
+      "NotePageDto": {
+        "type": "object",
+        "required": ["items", "nextCursor"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/NoteDto" }
+          },
+          "nextCursor": { "type": "string", "nullable": true }
+        }
+      },
+      "CreateNoteDto": {
+        "type": "object",
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string" },
+          "status": { "$ref": "#/components/schemas/NoteStatus" }
+        }
+      },
+      "MeDto": {
+        "type": "object",
+        "required": ["name", "locale"],
+        "properties": {
+          "name": { "type": "string" },
+          "locale": { "type": "string", "enum": ["en", "fr"] }
+        }
+      },
+      "ProblemDto": {
+        "type": "object",
+        "required": ["title", "status", "code"],
+        "properties": {
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "code": { "type": "string" }
+        }
+      }
+    }
+  }
+}

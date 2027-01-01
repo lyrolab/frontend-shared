@@ -1,0 +1,8 @@
+{
+  "extends": "../../../src/tsconfig/base.json",
+  "include": ["src", "test", "orval.config.ts"],
+  "compilerOptions": {
+    "types": ["node"],
+    "paths": { "@/*": ["./src/*"] }
+  }
+}
