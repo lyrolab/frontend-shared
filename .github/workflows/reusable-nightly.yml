@@ -77,10 +77,13 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: ${{ inputs.script }}-part-screens
+          # Published: the command takes the values of E2E_ENV out of these texts, and cannot out of a trace.
           path: &found |
-            ${{ env.RESULTS }}
-            !${{ env.RESULTS }}/screens
-            !${{ env.RESULTS }}/pictures
+            ${{ env.RESULTS }}/parts
+            ${{ env.RESULTS }}/logs
+            ${{ env.RESULTS }}/changes
+            ${{ env.RESULTS }}/broken-screens
+            ${{ !secrets.E2E_ENV && format('{0}/journeys/**/trace.zip', env.RESULTS) || '' }}
           include-hidden-files: true
           if-no-files-found: error
           # A run that is tried again has them already.

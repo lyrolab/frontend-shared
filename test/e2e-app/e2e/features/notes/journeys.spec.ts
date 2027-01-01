@@ -48,5 +48,5 @@ test("the project's own account signs in", async ({ request }) => {
   test.skip(!password, "the account comes with E2E_ENV")
   const address = `${serviceOf("backend").url}/api/session`
   const answer = await request.post(address, { data: { password } })
-  expect(answer.status()).toBe(200)
+  expect(await answer.json()).toEqual({})
 })

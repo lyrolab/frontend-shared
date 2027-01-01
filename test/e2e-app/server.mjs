@@ -19,8 +19,12 @@ const answer = (method, { pathname, searchParams }, body) => {
     ahead = body.now ? Date.parse(body.now) - Date.now() : 0
     return [200, {}]
   }
-  if (pathname === "/api/session")
-    return [body.password === NOTES_PASSWORD ? 200 : 401, {}]
+  if (pathname === "/api/session") {
+    if (STATE !== "account-refused" && body.password === NOTES_PASSWORD)
+      return [200, {}]
+    console.log(`Refused ?password=${encodeURIComponent(body.password)}`)
+    return [401, { title: `Refused ${body.password}` }]
+  }
   if (pathname !== "/api/notes") return [404, { title: "Not found" }]
   const book = searchParams.get("book") ?? ""
   if (method === "GET") return [200, books[book] ?? []]

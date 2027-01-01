@@ -23,7 +23,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { script: e2e, expected: '{"app":"passed"}' }
+          - script: e2e
+            expected: '{"app":"passed"}'
+            env: &account |
+              # The account of the example, which no project shares.
+              NOTES_PASSWORD='notes-pa55word "of/the" example'
+          - script: e2e-account-refused
+            expected: '{"journeys":"failed"}'
+            env: *account
           - { script: e2e-screens-off, expected: '{"screens":"skipped"}' }
           - { script: e2e-picture-changed, expected: '{"pictures":"changed"}' }
           - { script: e2e-picture-new, expected: '{"pictures":"changed"}' }
@@ -41,9 +48,7 @@ jobs:
       minutes: 5
       expected: ${{ matrix.expected }}
     secrets:
-      E2E_ENV: |
-        # The account of the example, which no project shares.
-        NOTES_PASSWORD="password-of-the-example"
+      E2E_ENV: ${{ matrix.env }}
 
   reports:
     name: Check the reports
@@ -56,6 +61,5 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          pattern: "*-report"
           path: reports
       - run: node test/nightly-reports.js reports

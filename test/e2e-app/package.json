@@ -13,6 +13,7 @@
     "e2e-picture-changed": "E2E_STATE=picture-changed lyro-e2e",
     "e2e-picture-new": "E2E_STATE=picture-new lyro-e2e",
     "e2e-journey-failed": "NOTES_MAIL_KEY=vendor-key-of-the-example E2E_STATE=journey-failed lyro-e2e",
+    "e2e-account-refused": "E2E_STATE=account-refused lyro-e2e",
     "e2e-app-down": "E2E_STATE=app-down lyro-e2e"
   },
   "devDependencies": {

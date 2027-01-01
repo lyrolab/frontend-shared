@@ -89,3 +89,7 @@ export const findCommand = (folder: string, name: string): string => {
       throw new Error(`\`${name}\` is not installed in ${folder}`)
   }
 }
+
+/** For a regular expression that finds this text. */
+export const escapeExpression = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")

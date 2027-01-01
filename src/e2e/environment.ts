@@ -1,9 +1,9 @@
 import {
-  copyFileSync,
   existsSync,
   globSync,
   mkdirSync,
   readFileSync,
+  writeFileSync,
 } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -26,18 +26,8 @@ export interface WorkerStatus {
 /** Why the app is not there for the journeys. */
 export class AppFailure extends Error {}
 
-/** The command that puts the environment back as it was. */
-export const wayBack = ({ status, mode, kept = {} }: WorkerStatus) => {
-  if (status === "running") return mode === "fakes" ? ["up", "--fakes"] : ["up"]
-  return Object.keys(kept).length > 0 ? ["down", "--keep"] : ["down"]
-}
-
-const setsOf = ({ id, kept = {} }: WorkerStatus) => [
-  ...(id ? [id] : []),
-  ...Object.values(kept),
-]
-
-const reasonIn = (output: string) => hideCredentials(lastLines(output))
+const TOO_OLD =
+  "Journeys need `worker down --fakes`, which comes with @lyrolab/worker-env 2.2"
 
 const say = (text: string) => process.stdout.write(`${text}\n`)
 
@@ -53,11 +43,9 @@ export const createEnvironment = (e2e: string, variables: string[]) => {
 
   /** What was there before the run first started the app. */
   let before: WorkerStatus | undefined
-  /** The sets of data that were there, or that the run made. Any other is someone else's. */
-  const known = new Set<string>()
-  /** The set the run started. */
+  /** The fakes of the run. */
   let own: string | undefined
-  /** Whether a journey may have moved the date of that set. */
+  /** Whether a journey may have moved the date of those fakes. */
   let isDated = false
 
   const readStatus = async (signal?: AbortSignal) => {
@@ -70,7 +58,7 @@ export const createEnvironment = (e2e: string, variables: string[]) => {
     try {
       return JSON.parse(stdout) as WorkerStatus
     } catch {
-      throw new AppFailure(`\`worker status\` failed:\n${reasonIn(output)}`)
+      throw new AppFailure(`\`worker status\` failed:\n${lastLines(output)}`)
     }
   }
 
@@ -84,13 +72,11 @@ export const createEnvironment = (e2e: string, variables: string[]) => {
     }
   }
 
-  /** Whether someone else has started or switched the environment since the run did. */
-  const isTaken = (now: WorkerStatus) =>
-    (now.status === "running" && (now.mode !== "fakes" || now.id !== own)) ||
-    setsOf(now).some((id) => !known.has(id))
+  const runsFakes = ({ status, mode }: WorkerStatus) =>
+    status === "running" && mode === "fakes"
 
-  const refuseTaken = (now: WorkerStatus) => {
-    if (isTaken(now))
+  const expectOwn = (now: WorkerStatus) => {
+    if (now.status === "running" && (now.mode !== "fakes" || now.id !== own))
       throw new AppFailure(
         "Someone else started the environment while the journeys ran.",
       )
@@ -101,28 +87,24 @@ export const createEnvironment = (e2e: string, variables: string[]) => {
     startWithFakes: async (fresh: boolean, signal: AbortSignal) => {
       if (!config) throw new AppFailure(`No worker.config.mjs above ${e2e}`)
       const now = await settle(signal)
-      if (!now.kept)
-        throw new AppFailure(
-          "Journeys need `worker up --fakes`, which comes with @lyrolab/worker-env 2.1",
-        )
-      if (before) refuseTaken(now)
-      else {
-        before = now
-        for (const id of setsOf(now)) known.add(id)
+      // An older `worker down` removes everything, whatever it is asked.
+      if (!now.kept) throw new AppFailure(TOO_OLD)
+      if (before) expectOwn(now)
+      before ??= now
+      const worker = async (...args: string[]) => {
+        const { code, output } = await runCommand([command, ...args], {
+          cwd: e2e,
+          signal,
+        })
+        if (code !== 0) throw new AppFailure(lastLines(output))
       }
-      const isReady =
-        now.status === "running" && now.mode === "fakes" && !isDated
       try {
-        const { code, output } = await runCommand(
-          [command, "up", "--fakes", ...(fresh || !isReady ? ["--fresh"] : [])],
-          { cwd: e2e, signal },
-        )
-        if (code !== 0) throw new AppFailure(reasonIn(output))
+        if (fresh || isDated || !runsFakes(now)) await worker("down", "--fakes")
+        await worker("up", "--fakes")
         isDated = false
       } finally {
         const { mode, id, kept } = await settle()
         own = mode === "fakes" ? id : kept?.fakes
-        if (own) known.add(own)
       }
     },
     /** Says that a journey is about to move the date. */
@@ -132,56 +114,61 @@ export const createEnvironment = (e2e: string, variables: string[]) => {
     /** Fails when the app of the run is no longer there. */
     expectRunning: async (signal: AbortSignal) => {
       const now = await settle(signal)
-      refuseTaken(now)
+      expectOwn(now)
       if (now.status === "running") return
       const file = join(state, "runtime.json")
       const { error } = existsSync(file)
         ? (JSON.parse(readFileSync(file, "utf8")) as WorkerStatus)
         : {}
       throw new AppFailure(
-        `It stopped while the journeys ran${error ? `: ${hideCredentials(error)}` : ""}`,
+        `It stopped while the journeys ran${error ? `: ${error}` : ""}`,
       )
     },
-    /** Undoes what the run started, and nothing else. Nothing interrupts it. */
+    /**
+     * Removes the fakes, and starts the development that ran. Neither can harm a development that
+     * someone else starts at any moment; `worker up --fakes` would stop it. Nothing interrupts it.
+     */
     putBack: async () => {
       if (!before) return
-      const way = wayBack(before)
+      const now = await settle()
+      if (runsFakes(now) && (now.id !== own || (runsFakes(before) && !isDated)))
+        return
+      say("\nPutting the environment back as it was")
       const env = Object.fromEntries(
         [
           ...Object.keys(process.env).filter((name) => name.startsWith("E2E_")),
           ...variables,
         ].map((name) => [name, undefined]),
       )
-      const put = (args: string[]) =>
-        runCommand([command, ...args], { cwd: e2e, env })
-      const now = await settle()
-      const isAsBefore =
-        now.status === "running" &&
-        now.id === before.id &&
-        now.mode === before.mode
-      if (isAsBefore && !isDated) return
-      if (isTaken(now)) {
-        say(
-          "\nSomeone else started the environment during the run: it stays as it is now.",
-        )
-        return
+      const ways = [
+        ["down", "--fakes"],
+        ...(before.status === "running" && before.mode !== "fakes"
+          ? [["up"]]
+          : []),
+      ]
+      const failed: string[] = []
+      for (const way of ways) {
+        const { code } = await runCommand([command, ...way], { cwd: e2e, env })
+        if (code !== 0) failed.push(`"${command}" ${way.join(" ")}`)
       }
-      say("\nPutting the environment back as it was")
-      // The fakes stay, running or kept: they get the real date again.
-      if (isDated && way.join() !== "down")
-        await put(["up", "--fakes", "--fresh"])
-      const { code } = await put(way)
-      if (code !== 0)
+      if (failed.length > 0)
         throw new Error(
-          `The environment is not as it was before. This brings it back:\n  cd "${root}" && "${command}" ${way.join(" ")}`,
+          `The environment is not as it was before. This brings it back:\n  cd "${root}" && ${failed.join(" && ")}`,
         )
-      say("The environment is back as it was")
+      say(
+        runsFakes(before)
+          ? "The fakes that ran are gone: `worker up --fakes` starts new ones"
+          : "The environment is back as it was",
+      )
     },
-    /** Copies the logs of the app, which the next start empties. */
+    /** Copies the logs of the app, which the next start empties. They are published. */
     copyLogs: (to: string) => {
       mkdirSync(to, { recursive: true })
       for (const file of globSync(join(state, "*.log")))
-        copyFileSync(file, join(to, basename(file)))
+        writeFileSync(
+          join(to, basename(file)),
+          hideCredentials(readFileSync(file, "utf8")),
+        )
     },
   }
 }

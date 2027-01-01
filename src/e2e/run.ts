@@ -71,6 +71,8 @@ const runFeatures = async (
   options: Options,
   signal: AbortSignal,
 ) => {
+  // First, as the project's own code may write them in the log.
+  const variables = takeCredentials()
   const e2e = dirname(features)
   const withScreens = featuresWith(features, "screens.ts")
   const withJourneys = featuresWith(features, "journeys.spec.ts")
@@ -115,7 +117,6 @@ const runFeatures = async (
     if ((!both && !options.journeys) || isOut)
       return { results, journeys: [], isBack: true }
 
-    const variables = takeCredentials()
     const environment = createEnvironment(e2e, variables)
     const compared = !!options.nightly
     const name = journeysPart(part)

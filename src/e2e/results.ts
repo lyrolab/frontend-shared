@@ -8,10 +8,11 @@ import {
 import { basename, dirname, join } from "node:path"
 import { readJson } from "../dev-login/http.js"
 import { CHANGES } from "./context.js"
+import { hideCredentials } from "./credentials.js"
 
 /** One journey, planned or run. */
 export interface Journey {
-  /** `[<project>] › <file> › <groups and title>`: what Playwright knows it by. */
+  /** What Playwright knows it by. */
   id: string
   feature: string
   title: string
@@ -55,11 +56,19 @@ export interface PartResult {
 
 const PARTS = "parts"
 
+/** A part is published: no text in it shows a credential. `status` is a word of ours. */
 export const writePart = (results: string, name: string, part: PartResult) => {
   mkdirSync(join(results, PARTS), { recursive: true })
   writeFileSync(
     join(results, PARTS, `${name}.json`),
-    JSON.stringify(part, null, 2),
+    JSON.stringify(
+      part,
+      (key, value: unknown) =>
+        typeof value === "string" && key !== "status"
+          ? hideCredentials(value)
+          : value,
+      2,
+    ),
   )
 }
 
@@ -149,10 +158,12 @@ export const summarize = (
   const problems = parts.flatMap(({ label, found }) => {
     if (!found) return [`${label} did not say what its journeys came to.`]
     const ids = new Set(found.done.map(({ id }) => id))
-    const unknown = found.planned.filter((id) => !ids.has(id))
+    const missing = found.planned.filter((id) => !ids.has(id)).length
     return [
       ...found.problems,
-      ...(found.appFailure ? [] : unknown.map((id) => `No result of ${id}.`)),
+      ...(missing > 0 && !found.appFailure
+        ? [`${label} has no result for ${missing} of its journeys.`]
+        : []),
     ]
   })
   const isTold = appFailures.length > 0 || problems.length > 0

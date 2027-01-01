@@ -541,7 +541,7 @@ pnpm e2e accept <run> [notes]   # makes the new pictures of a nightly the refere
 pnpm e2e --help
 ```
 
-A project adds `@lyrolab/worker-env` 2.1 or later and `@playwright/test` 1.56 or later beside this package, and:
+A project adds `@lyrolab/worker-env` 2.2 or later and `@playwright/test` 1.56 or later beside this package, and:
 
 ```jsonc
 // package.json
@@ -604,14 +604,15 @@ test(
 - **`picture(page, name, { mask, fullPage })`** saves what the page shows in `e2e/.results/pictures`. Only the nightly compares it with the reference in `pictures/`. A difference is reported and the journey goes on; every other expectation fails it.
 - **Tag `@clock` a journey that moves the app's clock**, and put the clock back at its end. These run first, each on an app started for it on empty data, with the real date. The others then share an app started after them.
 - **A journey makes the data it needs**, such as an account of its own: others run beside it. In CI, one that fails is tried again, and is reported as such if it then passes. Anything else after a failure, such as `test.skip`, leaves it failed. Only a failure leaves a trace.
-- **Every journey that was planned has a result.** One that did not run is a failure, and so is a run whose journeys are all skipped. A name cannot have a `›` or a line break, which Playwright's own lists of tests have no way to write.
+- **Every journey that was planned has a result.** One that did not run is a failure, and so is a run whose journeys are all skipped.
 - **`serviceOf(name)`** gives the `origin` and `url` of a service of `worker.config.mjs`. Call it inside a test, a hook or a fixture: Playwright loads the file before the app runs, and a call beside the tests fails. Pages open addresses of the front end, the service named `frontend`.
 
 The screens and the journeys both run even if the first ones fail, and the command ends with 1 if either did, or if the app did not start. It ends with 2 if it was stopped, or could not put the environment back. A changed picture alone does not fail it. `e2e/.results` holds the pictures, traces and logs of the last run, and ignores itself in git.
 
-**Your environment comes back as it was**: running, stopped with its data, or absent, whether the run passes, fails or is interrupted, even by `kill -9` or a closed terminal. The journeys use `worker up --fakes`, whose data is apart from the development data, which the command never removes. Wait for the line that says the environment is back before you start another command on it.
+**Your development environment comes back as it was**: running, stopped with its data, or absent, whether the run passes, fails or is interrupted, even by `kill -9` or a closed terminal. The journeys use `worker up --fakes`, whose data is apart from the development data, which the command never removes. Wait for the line that says the environment is back before you start another command on it.
 
-- It undoes only what it started. If someone else starts or switches the environment during the run, it stays as they left it, and the run fails as its app is gone.
+- It ends with `worker down --fakes`, then `worker up` if development ran before. Neither stops a development that someone else starts meanwhile. During the run, such a start takes the place of the app, and the run fails.
+- Fakes that ran before stay, unless the last thing the run did was a `@clock` journey: it then removes them, as their date may have moved, and `worker up --fakes` starts new ones.
 - It comes back without the variables of the run: those whose name starts with `E2E_`, and those of `E2E_ENV`. It has every other variable of the shell that ran the command.
 - If it cannot come back, for instance because another of these variables breaks it, the results are there all the same, and the command gives the line to run. When every process of the run is killed at once, nothing puts it back: `worker up` does.
 
@@ -688,7 +689,7 @@ Use the tag of the version the project installs, `v1.11.0` or later: the workflo
 | `directory` | `.`             | Where the project's `package.json` is.                         |
 
 - **Four results**: App, Screens, Journeys and Pictures, each a job of its own. An app that does not start fails App, not Journeys. A changed or new picture fails Pictures alone. What did not run shows as skipped, and so does Pictures when a journey failed, as it may not have reached its own. A part that was stopped, or left nothing, fails all it was there to prove.
-- **The report is on the run's page**: what failed by feature, the journeys that passed on the second try, the pictures that changed with a page that shows them old and new, and the commands to run a feature again and to accept the pictures. The traces, logs and pictures are kept 7 days.
+- **The report is on the run's page**: what failed by feature, the journeys that passed on the second try, the pictures that changed with a page that shows them old and new, and the commands to run a feature again and to accept the pictures. The logs, the pictures and the traces are kept 7 days.
 - **Accept pictures with `pnpm e2e accept <run>`**, then commit them. It needs GitHub's `gh`. The first nightly of a picture lists it as new.
 - **The app runs on the machine itself**, and the journeys' browser in the Playwright image of the project's version, so the references do not depend on a machine's fonts.
 - **No paid service, and only the secret you give.** The workflow only reads the repository, which can be private and of any owner. It installs with the project's `packageManager` (pnpm), `pnpm-lock.yaml`, and the Node.js version of `.nvmrc` or `package.json`.
@@ -706,8 +707,10 @@ POOL_KEY="a key"
 The app and the journeys find them as variables. The file of the nightly is the same with or without the secret: one that is absent or empty changes nothing.
 
 - Only the step that runs the app and the journeys has them: not the installation, the screens, the uploads or the report.
-- The lines are read as data, and no shell runs them. GitHub hides each value in the log, and the report shows `***` in its place.
-- **The trace of a journey that fails holds what the journey typed and sent**, and whoever can read the repository can download it. Give accounts made for tests, and no key of a paid service.
+- The lines are read as data, and no shell runs them. GitHub hides each value in the log, from before any code of the project runs.
+- **No file the nightly publishes has a value in clear.** It publishes the results, the logs of the app, and the pictures of broken screens and of changes. The texts show `***` in place of each value, also where it is escaped for JSON or an address.
+- With `E2E_ENV`, it publishes **no trace**, as these hold what a journey typed and sent: run the feature on a laptop to get one. Playwright's own report and its `error-context.md` files are never published.
+- A picture shows what the page shows: mask a value in it with `picture`'s `mask`. Give accounts made for tests, and no key of a paid service.
 
 ## Private names (GitHub Actions)
 

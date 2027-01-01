@@ -47,6 +47,11 @@ const STATES = {
     ],
     files: ["parts/journeys-1.json", "parts/journeys-2.json"],
   },
+  "e2e-account-refused": {
+    results: ["passed", "passed", "failed", "skipped"],
+    report: [/4 journeys, 1 failed/, /Refused \*\*\*/],
+    files: ["logs/journeys-1-journeys/backend.log"],
+  },
   "e2e-app-down": {
     results: ["failed", "passed", "skipped", "skipped"],
     report: [/## The app did not run/, /backend exited/],
@@ -78,18 +83,30 @@ test("the second part has the journey that failed", () => {
   assert.deepEqual([failed(1), failed(2)], [0, 1])
 })
 
-test("no file has the key of a paid service, or the password of the project's account", () => {
-  const at = join(folder, "e2e-journey-failed-report")
-  const files = readdirSync(at, { recursive: true, withFileTypes: true })
+const filesOf = (artifact) =>
+  readdirSync(join(folder, artifact), { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map(({ parentPath, name }) => join(parentPath, name))
-  const traces = files.filter((file) => file.endsWith(".zip"))
-  assert.ok(traces.length > 0)
-  for (const file of files) {
-    const content = file.endsWith(".zip")
-      ? execFileSync("unzip", ["-p", file], { maxBuffer: 2 ** 28 })
-      : readFileSync(file)
-    for (const secret of ["vendor-key", "password"])
-      assert.equal(content.includes(`${secret}-of-the-example`), false, file)
-  }
+
+const assertWithout = (file, secret) => {
+  const content = file.endsWith(".zip")
+    ? execFileSync("unzip", ["-p", file], { maxBuffer: 2 ** 28 })
+    : readFileSync(file)
+  assert.equal(content.includes(secret), false, file)
+}
+
+test("no file has the key of a paid service", () => {
+  const files = filesOf("e2e-journey-failed-report")
+  assert.ok(files.some((file) => file.endsWith("trace.zip")))
+  for (const file of files) assertWithout(file, "vendor-key-of-the-example")
+})
+
+test("no file has the password of the project's account", () => {
+  for (const artifact of readdirSync(folder))
+    for (const file of filesOf(artifact)) {
+      // Every way to write the password has these letters.
+      assertWithout(file, "notes-pa55word")
+      if (/^e2e(-account-refused)?-(part|report)/.test(artifact))
+        assert.ok(!file.endsWith(".zip"), file)
+    }
 })

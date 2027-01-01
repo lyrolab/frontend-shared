@@ -114,7 +114,7 @@ export const writeReport = (summary: Summary, run?: string) => {
       : []),
     ...(run
       ? [
-          `- Get the traces, logs and pictures: \`gh run download ${run} --name ${ARTIFACT}\``,
+          `- Get the logs, the pictures and any trace: \`gh run download ${run} --name ${ARTIFACT}\``,
         ]
       : []),
   ]

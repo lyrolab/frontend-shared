@@ -4,10 +4,12 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  globSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
@@ -27,7 +29,7 @@ const LEFT_OUT = ["node_modules", ".worker", ".results", "pnpm-lock.yaml"]
 /** What the journeys written here can use. */
 const IMPORTS = `
 import { expect, serviceOf, test } from "@lyrolab/frontend-shared/journeys"
-import { existsSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, writeFileSync } from "node:fs"
 import { setTimeout as sleep } from "node:timers/promises"
 
 const api = (path) => serviceOf("backend").url + path
@@ -40,6 +42,11 @@ const yearOfANote = async () => {
 const thisYear = new Date().getFullYear()
 const clock = { tag: "@clock" }
 `
+
+const workflow = readFileSync(
+  join(root, ".github/workflows/reusable-nightly.yml"),
+  "utf8",
+)
 
 const apps = []
 let tarball
@@ -90,6 +97,12 @@ const createApp = (name) => {
       const home = join(app, "e2e/features", feature)
       mkdirSync(home, { recursive: true })
       writeFileSync(join(home, "journeys.spec.ts"), IMPORTS + journeys)
+    },
+    /** Puts a script in place of `worker`, beside the real one. */
+    replaceWorker: (script) => {
+      renameSync(command("worker"), command("real-worker"))
+      writeFileSync(command("worker"), `#!/bin/sh\n${script}`)
+      chmodSync(command("worker"), 0o755)
     },
     worker,
     status,
@@ -288,7 +301,6 @@ describe("the journeys of lyro-e2e", { concurrency: 4 }, () => {
     for (const [journeys, problem] of [
       [`test.skip("later", () => {})`, /every one is skipped/],
       [`api("")`, /call it inside a test or a fixture/],
-      [`test("a › b", () => {})`, /Playwright cannot be asked for “a › b”/],
     ]) {
       write(journeys)
       const { code, output } = await run("", "--journeys")
@@ -307,29 +319,90 @@ describe("the journeys of lyro-e2e", { concurrency: 4 }, () => {
     assert.equal(code, 0, output)
     assert.deepEqual(statusesOf(part("journeys-1")), { asked: "passed" })
   })
+})
 
-  test("have what E2E_ENV holds, which no report shows", async () => {
-    const { write, start, app } = createApp("credentials")
+describe("the journeys of lyro-e2e, as Playwright and GitHub have them", () => {
+  test("run once each, whatever their names and groups", async () => {
+    const { app, write, run, part } = createApp("identity")
+    const ran = join(app, "ran")
+    const journeys = `
+      const tell = (what) => appendFileSync(${JSON.stringify(ran)}, what + "\\n")
+      test("notes", () => tell("ordinary"))
+      test("  a › b\\n", () => tell("ordinary"))
+      test.describe("notes", () => {
+        test.beforeAll(() => tell("clock hook"))
+        test("moves it", clock, () => tell("clock"))
+      })
+      test.describe(() => {
+        test.beforeAll(() => tell("ordinary hook"))
+        test("in a group without a name", () => tell("ordinary"))
+      })
+    `
+    write(journeys)
+    write(journeys, "inbox › archive")
+    const { code, output } = await run("", "--journeys")
+    assert.equal(code, 0, output)
+    const { planned, done } = part("journeys-1").journeys
+    assert.deepEqual(
+      done.map(({ feature, status }) => `${feature}: ${status}`).toSorted(),
+      [
+        ...Array(4).fill("inbox › archive: passed"),
+        ...Array(4).fill("notes: passed"),
+      ],
+    )
+    assert.deepEqual(done.map(({ id }) => id).toSorted(), planned.toSorted())
+    const told = readFileSync(ran, "utf8").trim().split("\n")
+    assert.deepEqual(told.slice(0, 4), [
+      "clock hook",
+      "clock",
+      "clock hook",
+      "clock",
+    ])
+    assert.deepEqual(told.slice(4).toSorted(), [
+      ...Array(6).fill("ordinary"),
+      ...Array(2).fill("ordinary hook"),
+    ])
+  })
+
+  test("have what E2E_ENV holds, which the log and the published files do not show", async () => {
+    const { start, app } = createApp("credentials")
+    const password = 'notes-pa55word "of/the" $(id)'
     const env = {
-      E2E_ENV: "# The reader\nNOTES_PASSWORD='pa55word $(id)'\n",
+      E2E_ENV: `# The reader\nNOTES_PASSWORD='${password}'\n`,
       GITHUB_ACTIONS: "true",
     }
+    writeFileSync(
+      join(app, "e2e/settings.ts"),
+      `console.log("Settings have " + process.env.NOTES_PASSWORD + (process.env.E2E_ENV ?? ""))
+      export default {}`,
+    )
     const passed = await start("", ["--journeys"], env).ended
     assert.equal(passed.code, 0, passed.output)
-    assert.match(passed.output, /^::add-mask::pa55word \$\(id\)$/m)
+    const [masks] = passed.output.split("Settings have")
+    assert.ok(masks.includes(`::add-mask::${password}\n`), passed.output)
     assert.match(passed.output, /4 journeys, 0 failed.*second try \|/)
 
-    write(
-      `test("one tells it", () => { throw new Error("Not " + process.env.NOTES_PASSWORD) })`,
-    )
-    const { code } = await start("", ["--journeys"], env).ended
+    const { code } = await start("account-refused", ["--journeys"], env).ended
     assert.equal(code, 1)
-    const told = readFileSync(
-      join(app, "e2e/.results/parts/journeys-1.json"),
-      "utf8",
-    )
-    assert.match(told, /Not \*\*\*/)
-    assert.doesNotMatch(told, /pa55word/)
+    // Every way to write the password has these letters.
+    const shows = (file) =>
+      readFileSync(file, "utf8").includes("notes-pa55word")
+    const results = join(app, "e2e/.results")
+    assert.ok(shows(join(results, "journeys/journeys-1-journeys.json")))
+    const [, paths] = /path: &found \|\n((?: {12}.+\n)+)/.exec(workflow)
+    const files = paths
+      .trim()
+      .split("\n")
+      .filter((path) => !path.includes("{{ !secrets.E2E_ENV && "))
+      .flatMap((path) =>
+        globSync(
+          `${path.trim().replace("${{ env.RESULTS }}", results)}/**/*.*`,
+        ),
+      )
+    const texts = files.map((file) => readFileSync(file, "utf8")).join("")
+    assert.match(texts, /Refused \*\*\*/)
+    assert.match(texts, /Refused \?password=\*\*\*/)
+    assert.deepEqual(files.filter(shows), [])
   })
 })
 
@@ -386,7 +459,6 @@ describe("lyro-e2e puts the environment back", { concurrency: 4 }, () => {
       const { code, output } = await ended
       assert.equal(code, 1, output)
       assert.match(output, /App \| failed/)
-      assert.match(output, /it stays as it is now/)
       if (keeps) {
         assert.equal(status().kept.development, id)
         worker("up")
@@ -427,9 +499,56 @@ describe("lyro-e2e puts the environment back", { concurrency: 4 }, () => {
     execFileSync("sh", ["-c", command], { stdio: "pipe" })
     isBack()
   })
+})
 
-  test("as it was with fakes, on the real date", async () => {
-    const { app, write, worker, start, runtime } = createApp("date")
+describe("lyro-e2e cleans up", { concurrency: 4 }, () => {
+  for (const before of ["absent", "stopped", "running", "fakes"])
+    test(`and never the development started as it cleans up, from ${before}`, async () => {
+      const { app, write, worker, run, runtime, replaceWorker } = createApp(
+        `race-${before}`,
+      )
+      if (before === "fakes") worker("up", "--fakes")
+      else if (before !== "absent") worker("up")
+      if (before === "stopped") worker("down", "--keep")
+      const race = join(app, "race")
+      const raced = join(app, "raced.json")
+      replaceWorker(`
+        real="$(dirname "$0")/real-worker"
+        if [ "$1" != status ] && [ -e "${race}" ]; then
+          rm "${race}"
+          "$real" up
+          "$real" status --json > "${raced}"
+        fi
+        exec "$real" "$@"
+      `)
+      write(
+        `test("is the last", clock, () => writeFileSync(${JSON.stringify(race)}, ""))`,
+      )
+      const { code, output } = await run("", "--journeys")
+      assert.equal(code, 0, output)
+      const { id } = JSON.parse(readFileSync(raced, "utf8"))
+      const { mode, status } = runtime()
+      assert.deepEqual(
+        [mode, status, runtime().id],
+        ["development", "running", id],
+      )
+    })
+
+  test("and asks nothing of a `worker` that would remove everything", async () => {
+    const { app, run, replaceWorker } = createApp("old-worker")
+    const asked = join(app, "asked")
+    replaceWorker(`
+      if [ "$1" = status ]; then echo '{"status":"running","mode":"development"}'
+      else echo "$*" >> "${asked}"; fi
+    `)
+    const { code, output } = await run("", "--journeys")
+    assert.equal(code, 1, output)
+    assert.match(output, /comes with @lyrolab\/worker-env 2\.2/)
+    assert.equal(existsSync(asked), false)
+  })
+
+  test("without the fakes whose date a journey moved", async () => {
+    const { app, write, worker, start, status } = createApp("date")
     worker("up", "--fakes")
     write(`
       test("moves it, and waits", clock, async () => {
@@ -441,13 +560,14 @@ describe("lyro-e2e puts the environment back", { concurrency: 4 }, () => {
     const { child, ended } = start("", ["--journeys"])
     await until(() => existsSync(join(app, "moved")))
     child.kill("SIGINT")
-    assert.equal((await ended).code, 2)
-    assert.deepEqual([runtime().mode, runtime().status], ["fakes", "running"])
-    const body = JSON.stringify({ title: "Now" })
-    const { writtenOn } = await notes(runtime, { method: "POST", body })
-    assert.equal(writtenOn.slice(0, 4), String(new Date().getFullYear()))
+    const { code, output } = await ended
+    assert.equal(code, 2)
+    assert.match(output, /`worker up --fakes` starts new ones/)
+    assert.deepEqual([status().status, status().kept], ["absent", {}])
   })
+})
 
+describe("lyro-e2e leaves the environment", { concurrency: 4 }, () => {
   test("as it was with fakes, whose data it uses without a clock journey", async () => {
     const { app, worker, run, status } = createApp("fakes")
     const spec = join(app, "e2e/features/notes/journeys.spec.ts")

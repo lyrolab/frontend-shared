@@ -11,8 +11,7 @@ import {
   vi,
 } from "vitest"
 import { hideCredentials, takeCredentials } from "./credentials.js"
-import { wayBack } from "./environment.js"
-import { statusOf } from "./playwright.js"
+import { statusOf } from "../journeys/reporter.js"
 import { writePicturePage, writeReport } from "./report.js"
 import {
   changeFiles,
@@ -35,7 +34,7 @@ afterEach(() => {
 })
 
 const journey = (status: Journey["status"], error?: string): Journey => ({
-  id: `[chromium] › features/notes/journeys.spec.ts › a ${status} journey`,
+  id: `a ${status} journey`,
   feature: "notes",
   title: `a ${status} journey`,
   place: "features/notes/journeys.spec.ts:1",
@@ -145,7 +144,9 @@ describe("the four results of a nightly", () => {
       journeys([{ ...journey("passed"), id: "one" }], { planned }),
     ])
     expect(statuses(summary)).toEqual(["passed", "passed", "failed", "skipped"])
-    expect(summary.journeys.problems).toEqual(["No result of two."])
+    expect(summary.journeys.problems).toEqual([
+      "Part 2 has no result for 1 of its journeys.",
+    ])
   })
 
   it("say that a part had no journey to run", () => {
@@ -219,6 +220,39 @@ describe("the credentials of a project", () => {
     expect(hideCredentials("Got first\nlast")).toBe("Got ***\n***")
   })
 
+  it("are hidden however a part has them, and leave its results alone", () => {
+    const secret = 'pa55 "wo/rd" ü'
+    take(`POOL_KEY='${secret}'\nPOOL_NAME=passed\n`)
+    const error = [
+      secret,
+      JSON.stringify(secret),
+      JSON.stringify({ body: JSON.stringify(secret) }),
+      String.raw`pa55 \"wo\/rd\" \u00FC`,
+      encodeURIComponent(secret),
+      new URL(`http://notes.test/?key=${secret}`).href,
+      new URLSearchParams({ key: secret }).toString(),
+      encodeURIComponent(encodeURIComponent(secret)),
+    ].join("\n")
+    writePart(results, journeysPart(1), journeys([journey("passed", error)]))
+    const { journeys: read } = summarize(results, {
+      screens: false,
+      journeys: [1],
+    })
+    expect(read.status).toBe("passed")
+    expect(read.done[0]?.error).toBe(
+      [
+        "***",
+        '"***"',
+        String.raw`{"body":"\"***\""}`,
+        "***",
+        "***",
+        "http://notes.test/?key=***",
+        "key=***",
+        "***",
+      ].join("\n"),
+    )
+  })
+
   it("are nothing when they are absent or empty", () => {
     expect(take("")).toEqual({ names: [], written: "" })
     expect(take("\n  \n")).toEqual({ names: [], written: "" })
@@ -252,16 +286,5 @@ describe("the report", () => {
     expect(writePicturePage(summary, results)).toContain(
       `data:image/png;base64,${Buffer.from("reference").toString("base64")}`,
     )
-  })
-})
-
-describe("the way back", () => {
-  it.each([
-    [{ status: "running", mode: "development" }, "up"],
-    [{ status: "running", mode: "fakes" }, "up --fakes"],
-    [{ status: "stopped", kept: { development: "a" } }, "down --keep"],
-    [{ status: "absent", kept: {} }, "down"],
-  ])("from %j is `worker %s`", (status, command) => {
-    expect(wayBack(status).join(" ")).toBe(command)
   })
 })
