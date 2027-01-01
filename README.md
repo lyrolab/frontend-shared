@@ -235,7 +235,7 @@ export default defineSession(({ env, origin }) => [
 
 `prepare` and `cleanUp` get the account with its `id` in the local Keycloak, `origin`, `headers()`, which signs in and returns what makes a request to the API theirs, and `keycloak(method, path, body)`, which calls the realm's admin API. Elsewhere than on this machine, that call needs `keycloakAdmin`, and a `POST` or a `DELETE` only reaches what an existing user has, such as `/users/<id>/logout`. `like` is what `newMember({ like: "admin" })` asked for: a named account, or any kind the site's `pool` knows. A seed command can create the same accounts with `keycloakAdmin(authority).ensureUser({ username, password })`, which returns the id.
 
-A dev server that is killed cannot run `cleanUp`. The accounts it created in the local Keycloak carry a time, as the label of their password, which a running dev server keeps ten minutes ahead until it has given them back. Once that time is over, any dev server on the same realm deletes them, when it loads the session file, signs someone in or creates an account.
+A dev server that is killed cannot run `cleanUp`. The accounts it created in the local Keycloak carry in their username when another one may delete them: one day and `loanMinutes` after their creation. From then on, any dev server on the same realm deletes them, when it loads the session file, signs someone in or creates an account. A preparation or a failing clean-up has that day to finish.
 
 Nobody signs in with an account whose loan is over, and it is given back only once the sign-ins in progress are finished. A session opened before that lasts as long as the identity server allows: a `pool` that lends the same accounts again can end their sessions in `giveBack`.
 

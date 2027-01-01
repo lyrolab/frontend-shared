@@ -40,7 +40,7 @@ const callOfPrepare = (keycloakAdminOfSite?: typeof ADMIN) => {
 
 describe("a Keycloak on another machine", () => {
   it("never receives the default administrator", async () => {
-    const { call, ensureUser, createUser, deleteUser, markUntil } =
+    const { call, ensureUser, createUser, deleteUser, deleteUsers } =
       keycloakAdmin(HOSTED)
     for (const attempt of [
       () => call("GET", "/users"),
@@ -49,7 +49,7 @@ describe("a Keycloak on another machine", () => {
       () => ensureUser(someone),
       () => createUser(someone),
       () => deleteUser("1"),
-      () => markUntil("1", 0),
+      () => deleteUsers("new", () => true),
     ])
       await expect(attempt()).rejects.toThrow("not on this machine")
     expect(sent).toEqual([])

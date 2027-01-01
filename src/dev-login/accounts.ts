@@ -1,18 +1,26 @@
 import { randomBytes } from "node:crypto"
 import { isLocalKeycloak, keycloakAdmin } from "./keycloak.js"
-import { mark, MINUTE, startLoan, type Loan, type Taken } from "./loan.js"
+import { loanTime, MINUTE, startLoan, type Loan, type Taken } from "./loan.js"
+import { messageOf } from "./http.js"
 import { describeAccount, openSession } from "./openSession.js"
 import { completeAccount, type ResolvedSite } from "./sites.js"
 import type { Account } from "./types.js"
 
 const MEMBER_PREFIX = "new-member-"
-/** The whole username `take` gives an account it creates. */
-const MEMBER_USERNAME = /^new-member-[0-9a-f]{8}@example\.test$/
+/**
+ * The username of an account `take` created, with when another dev server may delete it. The name
+ * is the one thing Keycloak keeps of a creation that can say so: an account never lacks it.
+ */
+const MEMBER_USERNAME =
+  /^(new-member-[0-9a-f]{8}-until-(\d{13}))@example\.test$/
+/** What a loan may take besides its own time: a long preparation, or a clean-up that fails for hours. */
+const MARGIN = 24 * 60 * MINUTE
 
 /** Borrows or creates an account nobody else has. */
 const take = async ({ site }: ResolvedSite, like: string): Promise<Taken> => {
   const { authority, keycloakAdmin: admin, pool } = site
-  const name = `${MEMBER_PREFIX}${randomBytes(4).toString("hex")}`
+  const end = Math.ceil(Date.now() + loanTime(site) + MARGIN)
+  const name = `${MEMBER_PREFIX}${randomBytes(4).toString("hex")}-until-${end}`
   if (pool) {
     const account = completeAccount(name, await pool.borrow(like), like)
     return { account, giveBack: () => pool.giveBack(account) }
@@ -24,19 +32,7 @@ const take = async ({ site }: ResolvedSite, like: string): Promise<Taken> => {
   const account = completeAccount(name, {}, like)
   const keycloak = keycloakAdmin(authority, admin)
   const id = await keycloak.createUser(account)
-  const taken = {
-    account,
-    id,
-    markUntil: (end: number) => keycloak.markUntil(id, end),
-    giveBack: () => keycloak.deleteUser(id),
-  }
-  try {
-    await mark(taken)
-  } catch (error) {
-    await taken.giveBack()
-    throw error
-  }
-  return taken
+  return { account, id, giveBack: () => keycloak.deleteUser(id) }
 }
 
 /** The accounts `newMember` has, by name. */
@@ -78,19 +74,20 @@ export const createAccounts = (
   const deleteForgotten = async () => {
     if (Date.now() - lastSearch < MINUTE) return
     lastSearch = Date.now()
-    const isOnLoan = (id: string) =>
-      [...loans.values()].some((loan) => loan.id === id)
-    await Promise.allSettled(
-      sites
-        .filter(({ site }) => !site.pool && isLocalKeycloak(site.authority))
-        .map(({ site }) =>
-          keycloakAdmin(site.authority, site.keycloakAdmin).deleteExpired(
-            MEMBER_PREFIX,
-            ({ id, username }) =>
-              MEMBER_USERNAME.test(username) && !isOnLoan(id),
+    const isForgotten = (username: string) => {
+      const [, name = "", end] = MEMBER_USERNAME.exec(username) ?? []
+      return Number(end) < Date.now() && !loans.has(name)
+    }
+    const searches = sites
+      .filter(({ site }) => !site.pool && isLocalKeycloak(site.authority))
+      .map(({ site }) =>
+        keycloakAdmin(site.authority, site.keycloakAdmin)
+          .deleteUsers(MEMBER_PREFIX, isForgotten)
+          .catch((error: unknown) =>
+            warn(`Forgotten accounts are still there. ${messageOf(error)}`),
           ),
-        ),
-    )
+      )
+    await Promise.all(searches)
   }
   void deleteForgotten()
 

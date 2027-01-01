@@ -9,8 +9,8 @@ interface User {
   username: string
   email: string
   password: string
-  /** The label of its password. */
-  label?: string
+  /** Whether the admin API fails to delete it. */
+  isStuck?: boolean
 }
 
 const encode = (value: object) =>
@@ -31,19 +31,7 @@ const administer = (
 ): { status: number; body?: unknown; headers?: object } => {
   if (request.headers.authorization !== "Bearer admin-token")
     return { status: 401 }
-  const [, , , , , id, credentials] = url.pathname.split("/")
-  if (credentials) {
-    const user = users.get(id ?? "")
-    if (!user) return { status: 404 }
-    if (request.method === "GET")
-      return {
-        status: 200,
-        body: [{ id: "password", type: "password", userLabel: user.label }],
-      }
-    if (request.headers["content-type"] !== "text/plain") return { status: 415 }
-    user.label = text
-    return { status: 204 }
-  }
+  const id = url.pathname.split("/")[5] ?? ""
   if (request.method === "GET") {
     const name = url.searchParams.get("username") ?? ""
     const isExact = url.searchParams.get("exact") === "true"
@@ -54,8 +42,10 @@ const administer = (
       ),
     }
   }
-  if (request.method === "DELETE")
-    return { status: id && users.delete(id) ? 204 : 404 }
+  if (request.method === "DELETE") {
+    if (users.get(id)?.isStuck) return { status: 500 }
+    return { status: users.delete(id) ? 204 : 404 }
+  }
   const {
     username,
     email,

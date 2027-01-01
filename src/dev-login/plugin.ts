@@ -5,7 +5,7 @@ import type { Plugin, ViteDevServer } from "vite"
 import { createAccounts, type Accounts, type Loans } from "./accounts.js"
 import { findUp, originOf } from "./address.js"
 import { examine, isFromThisMachine, type Accepted } from "./guard.js"
-import { readJson } from "./http.js"
+import { messageOf, readJson } from "./http.js"
 import { renderPage, type PageContent } from "./page.js"
 import { MEMBERS_PATH, SESSION_PATH, SIGN_IN_PATH } from "./paths.js"
 import { resolveSites, type ResolvedSite } from "./sites.js"
@@ -82,9 +82,6 @@ interface Served {
   sites: ResolvedSite[]
   accounts: Accounts
 }
-
-const messageOf = (error: unknown) =>
-  error instanceof Error ? error.message : String(error)
 
 /** When each file last changed. */
 const stampOf = (files: string[]) =>

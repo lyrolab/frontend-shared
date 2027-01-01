@@ -287,25 +287,41 @@ for (const kind of ["prefetch", "prerender"])
             `<script type="speculationrules">${JSON.stringify(rules)}</script><a href="${target}">In</a>`,
           )
         })
+        let noteRequest
+        const loadedAhead = new Promise((resolve) => {
+          noteRequest = ({ headers }) => {
+            if (headers["sec-purpose"]?.includes(kind)) resolve()
+          }
+        })
+        dev.httpServer.on("request", noteRequest)
         t.after(() => {
+          dev.httpServer.off("request", noteRequest)
           site.closeAllConnections()
           site.close()
-        })
-        const loadedAhead = new Promise((resolve) => {
-          dev.httpServer.on("request", ({ headers }) => {
-            if (headers["sec-purpose"]?.includes(kind)) resolve()
-          })
         })
         const page = await newPage()
         const issued = identity.issued.length
         await page.goto(`http://${host}:${await listen(site)}`)
         await loadedAhead
         await page.waitForTimeout(300)
-        await page.getByRole("link", { name: "In" }).click()
-        await page.getByRole("button", { name: "admin" }).waitFor()
-        await page.waitForLoadState("networkidle")
+
+        let noteNavigation
+        const leaving = new Promise((_, reject) => {
+          noteNavigation = (frame) => {
+            if (frame.url() !== target)
+              reject(new Error(`The page went on to ${frame.url()} by itself`))
+          }
+        })
+        page.on("framenavigated", noteNavigation)
+        const staying = async () => {
+          await page.getByRole("link", { name: "In" }).click()
+          await page.getByRole("button", { name: "admin" }).waitFor()
+          await page.waitForLoadState("networkidle")
+          assert.equal(await page.getByRole("status").textContent(), "")
+        }
+        await Promise.race([leaving, staying()])
+        page.off("framenavigated", noteNavigation)
         assert.equal(page.url(), target)
-        assert.equal(await page.getByRole("status").textContent(), "")
         assert.equal(identity.issued.length, issued)
 
         await page.goto(target)

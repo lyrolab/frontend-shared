@@ -99,3 +99,6 @@ export const readJson = (text: string): unknown => {
     return undefined
   }
 }
+
+export const messageOf = (error: unknown) =>
+  error instanceof Error ? error.message : String(error)

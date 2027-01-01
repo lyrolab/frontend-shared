@@ -13,15 +13,16 @@ export const openSession = (
     ? openCookieSession(site, origin, account)
     : openOidcSession(site, account)
 
-/** An account as `prepare` and `cleanUp` see it. */
+/** An account as `prepare` and `cleanUp` see it. `open` signs in with it. */
 export const describeAccount = (
   { site, origin }: ResolvedSite,
   account: Account,
   id?: string,
+  open = () => openSession(site, origin, account),
 ): PreparedAccount => ({
   ...account,
   ...(id && { id }),
   origin,
-  headers: async () => (await openSession(site, origin, account)).headers,
+  headers: async () => (await open()).headers,
   keycloak: keycloakAdmin(site.authority, site.keycloakAdmin).call,
 })

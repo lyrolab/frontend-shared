@@ -1,21 +1,7 @@
-import { isHttpAddress, isLoopback, readJson, send } from "./http.js"
+import { isHttpAddress, isLoopback, messageOf, readJson, send } from "./http.js"
 import type { Account, Credentials, KeycloakAnswer } from "./types.js"
 
 const REALM = /^(.*)\/realms\/([^/]+)\/?$/
-
-/**
- * Left on the accounts this package creates for a while, as the label of their password: Keycloak
- * drops an attribute that the realm does not declare.
- */
-const MARK = "dev-login until "
-
-/** The time a label of `markUntil` gives. Any other label is someone else's, even one that resembles it. */
-const readMark = (label = "") => {
-  const end = new Date(label.slice(MARK.length))
-  const isOurs =
-    !Number.isNaN(end.getTime()) && label === `${MARK}${end.toISOString()}`
-  return isOurs ? end.getTime() : undefined
-}
 
 const LOCAL_ADMIN: Credentials = { username: "admin", password: "admin" }
 
@@ -64,7 +50,6 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
     method: string,
     path: string,
     body?: unknown,
-    type = "application/json",
   ): Promise<KeycloakAnswer> => {
     if (!server || !realm)
       throw new Error(`${authority} is not the address of a Keycloak realm`)
@@ -78,10 +63,10 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
       method,
       headers: {
         Authorization: `Bearer ${await signIn()}`,
-        "Content-Type": type,
+        "Content-Type": "application/json",
       },
       ...(body !== undefined && {
-        body: type === "text/plain" ? String(body) : JSON.stringify(body),
+        body: JSON.stringify(body),
       }),
     })
     if (reply.status >= 400)
@@ -144,43 +129,25 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
       if (error.status !== 404) throw error
     })
 
-  const findPassword = async (id: string) => {
-    const { body } = await call("GET", `/users/${id}/credentials`)
-    return (body as { id: string; type: string; userLabel?: string }[]).find(
-      ({ type }) => type === "password",
-    )
-  }
-
   return {
     call,
     createUser,
     ensureUser,
     deleteUser,
-    /** Marks an account as made by this package, for a time. */
-    markUntil: async (id: string, end: number) => {
-      const password = await findPassword(id)
-      if (!password) throw new Error("Keycloak kept no password to mark")
-      await call(
-        "PUT",
-        `/users/${id}/credentials/${password.id}/userLabel`,
-        `${MARK}${new Date(end).toISOString()}`,
-        "text/plain",
-      )
-    },
-    /** Deletes the accounts whose mark is over, among those found by `search` that `isOurs` accepts. */
-    deleteExpired: async (
+    /** Deletes the accounts found by `search` whose username `isOver` accepts, as many as it can. */
+    deleteUsers: async (
       search: string,
-      isOurs: (user: { id: string; username: string }) => boolean,
+      isOver: (username: string) => boolean,
     ) => {
       const query = new URLSearchParams({ username: search, max: "1000" })
       const { body } = await call("GET", `/users?${query}`)
-      for (const user of body as { id: string; username: string }[]) {
-        if (!isOurs(user)) continue
-        // Another dev server can delete it meanwhile.
-        const password = await findPassword(user.id).catch(() => undefined)
-        const end = readMark(password?.userLabel)
-        if (end !== undefined && end < Date.now()) await deleteUser(user.id)
-      }
+      const failures: string[] = []
+      for (const { id, username } of body as { id: string; username: string }[])
+        if (isOver(username))
+          await deleteUser(id).catch((error: unknown) =>
+            failures.push(`${username}: ${messageOf(error)}`),
+          )
+      if (failures.length > 0) throw new Error(failures.join("\n"))
     },
   }
 }

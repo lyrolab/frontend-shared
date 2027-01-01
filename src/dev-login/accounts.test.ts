@@ -276,6 +276,36 @@ describe("a loan of newMember", () => {
   })
 })
 
+describe("the clean-up of a loan", () => {
+  it("is over only once the sign-ins it started are", async () => {
+    identity.users.set("one", {
+      id: "one",
+      username: "one",
+      email: "one@example.test",
+      password: "local-password",
+    })
+    const dev = await start(`
+      globalThis.steps = []
+      export default {
+        authority, clientId,
+        pool: {
+          borrow: () => ({ username: "one", password: "local-password" }),
+          giveBack: () => globalThis.steps.push("give back"),
+        },
+        cleanUp: ({ headers }) => {
+          headers().then(() => globalThis.steps.push("signed in"))
+          globalThis.steps.push("clean up")
+        },
+      }`)
+    const { name } = await lend(dev)
+    identity.settings.slowness = new Promise((resolve) => {
+      setTimeout(resolve, 200)
+    })
+    expect((await release(dev, name)).status).toBe(200)
+    expect(stepsNow()).toEqual(["clean up", "signed in", "give back"])
+  })
+})
+
 describe("the preparation of a loan", () => {
   it("is finished before the clean-up, when the account is released meanwhile", async () => {
     const dev = await start(`
@@ -296,6 +326,64 @@ describe("the preparation of a loan", () => {
     expect((await asking).status).toBe(500)
     expect(stepsNow()).toEqual([name, "prepared", "clean up"])
     expect(names()).toEqual([])
+  })
+
+  it("is over only once the sign-ins it started are, whoever waits for them", async () => {
+    let answer = () => {}
+    identity.settings.slowness = new Promise((resolve) => {
+      answer = resolve
+    })
+    identity.users.set("one", {
+      id: "one",
+      username: "one",
+      email: "one@example.test",
+      password: "local-password",
+    })
+    const dev = await start(`
+      globalThis.steps = []
+      export default {
+        authority, clientId,
+        pool: {
+          borrow: () => ({ username: "one", password: "local-password" }),
+          giveBack: () => globalThis.steps.push("give back"),
+        },
+        prepare: ({ headers }) => {
+          globalThis.signInLater = headers
+          return Promise.all([headers(), Promise.reject(new Error("No such page"))])
+        },
+        cleanUp: () => globalThis.steps.push("clean up"),
+      }`)
+    const asking = dev.post("/members", {})
+    await vi.waitFor(() =>
+      expect(identity.requests).toContain(
+        "POST /realms/app/protocol/openid-connect/token",
+      ),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(stepsNow()).toEqual([])
+    answer()
+    expect((await asking).text).toContain("No such page")
+    expect(stepsNow()).toEqual(["clean up", "give back"])
+    const { signInLater } = globalThis as unknown as {
+      signInLater: () => Promise<unknown>
+    }
+    await expect(signInLater()).rejects.toThrow("no longer on loan")
+  })
+
+  it("says why it failed, even when the account cannot be deleted either", async () => {
+    const dev = await start(`export default {
+      authority, clientId, loanMinutes: 0.005,
+      prepare: () => { throw new Error("No such page") },
+    }`)
+    const { set } = identity.users
+    identity.users.set = (id, user) =>
+      set.call(identity.users, id, { ...user, isStuck: true })
+    const refused = await dev.post("/members", {})
+    expect(refused.status).toBe(500)
+    expect(refused.text).toContain("No such page")
+    expect(dev.log.join()).toContain("could not be given back")
+    for (const user of identity.users.values()) user.isStuck = false
+    await vi.waitFor(() => expect(names()).toEqual([]))
   })
 
   it("has its clean-up tried again when both fail", async () => {
@@ -419,97 +507,122 @@ describe("an account of newMember", () => {
   })
 })
 
-describe("the mark of an account", () => {
+describe("a forgotten account", () => {
   const MINUTE = 60_000
-  const inMinutes = (minutes: number) =>
-    new Date(Date.now() + minutes * MINUTE).toISOString()
-  const add = (username: string, label?: string) =>
-    identity.users.set(username, {
-      id: username,
-      username,
-      email: username,
-      password: "local-password",
-      label,
-    })
+  const DAY = 24 * 60 * MINUTE
+  const usernameOf = (digits: string, minutes: number) =>
+    `new-member-${digits}-until-${Date.now() + minutes * MINUTE}@example.test`
+  const add = (username: string, isStuck = false) => {
+    const password = "local-password"
+    const user = { id: username, username, email: username, password, isStuck }
+    identity.users.set(username, user)
+    return username
+  }
   const expectDeleted = (username: string) =>
     vi.waitFor(() => expect(names()).not.toContain(username))
-  const FORGOTTEN = "new-member-0000000a@example.test"
+  const SITE = "export default { authority, clientId, loanMinutes: 5 }"
 
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] })
+    vi.useFakeTimers({ toFake: ["Date"] })
   })
 
   afterEach(() => {
     vi.useRealTimers()
   })
 
-  it("is kept ahead while its clean-up is pending, whatever other dev servers delete", async () => {
+  it("is known by its username, from the one request that creates it", async () => {
+    const dev = await start(SITE)
+    const { username } = await lend(dev)
+    const end = /^new-member-[0-9a-f]{8}-until-(\d{13})@example\.test$/.exec(
+      username,
+    )?.[1]
+    const expected = Date.now() + 5 * MINUTE + DAY
+    expect(Math.abs(Number(end) - expected)).toBeLessThan(5000)
+    const changes = identity.requests.filter((called) =>
+      /^(?!GET).* \/admin\//.test(called),
+    )
+    expect(changes).toEqual(["POST /admin/realms/app/users"])
+  })
+
+  it("is not one on loan, or whose clean-up is pending, for a whole day", async () => {
     const dev = await start(`
       globalThis.isDown = true
       export default {
-        authority, clientId,
+        authority, clientId, loanMinutes: 5,
         cleanUp: () => { if (globalThis.isDown) throw new Error("The API is down") },
       }`)
-    const { name, username } = await lend(dev)
-    expect((await release(dev, name)).status).toBe(500)
-    const user = [...identity.users.values()].find(
-      (found) => found.username === username,
-    )
-    for (let minute = 0; minute < 15; minute++) {
-      const { label } = user!
-      vi.advanceTimersByTime(MINUTE)
-      await vi.waitFor(() => expect(user!.label).not.toBe(label))
-    }
-    add(FORGOTTEN, `dev-login until ${inMinutes(-1)}`)
+    const [lent, pending] = [await lend(dev), await lend(dev)]
+    expect((await release(dev, pending.name)).status).toBe(500)
+    vi.setSystemTime(Date.now() + DAY)
+    const forgotten = add(usernameOf("0000000a", -1))
     const other = await startDevServer(app!)
     try {
       await other.get("/dev-login")
-      await expectDeleted(FORGOTTEN)
-      expect(names()).toEqual([username])
+      await expectDeleted(forgotten)
+      expect(names()).toEqual([lent.username, pending.username])
+      vi.setSystemTime(Date.now() + 6 * MINUTE)
+      const next = add(usernameOf("0000000b", -1))
+      await dev.signIn(lent.name)
+      await expectDeleted(next)
+      expect(names()).toEqual([lent.username, pending.username])
     } finally {
       await other.close()
     }
     Object.assign(globalThis, { isDown: false })
-    expect((await release(dev, name)).status).toBe(200)
+    for (const { name } of [lent, pending])
+      expect((await release(dev, name)).status).toBe(200)
     expect(names()).toEqual([])
   })
 
-  it("lets go of what a killed dev server left, and of nothing that resembles it", async () => {
-    const over = `dev-login until ${inMinutes(-5)}`
+  it("is deleted, and nothing that resembles it", async () => {
+    const over = Date.now() - 5 * MINUTE
     const kept = [
-      ["new-member-00000001@example.test", `dev-login until ${inMinutes(5)}`],
-      ["new-member-00000002@example.test", undefined],
-      ["new-member-00000003@example.test", "dev-login until 2024"],
-      ["new-member-00000004@example.test", "dev-login until 2024-01-01"],
-      [
-        "new-member-00000005@example.test",
-        "dev-login until 2024-01-01T00:00:00Z",
-      ],
-      ["new-member-00000006@example.test", "dev-login until whenever"],
-      ["new-member-00000007@example.test", `${over} or later`],
-      ["new-member-00000008@example.test", over.replace("until", "after")],
-      ["my-new-member-00000009@example.test", over],
-      ["new-member-00000010@example.test.org", over],
-      ["new-member-jane@example.test", over],
-      ["new-member-000000111@example.test", over],
-      ["someone@example.test", over],
-    ] as const
-    for (const [username, label] of kept) add(username, label)
-    add(FORGOTTEN, over)
-    const dev = await start("export default { authority, clientId }")
+      usernameOf("00000001", 5),
+      "new-member-00000002@example.test",
+      "new-member-00000003-until-2024@example.test",
+      "new-member-00000004-until-@example.test",
+      `new-member-00000005-until-0${over}@example.test`,
+      `new-member-00000006-until-${over}@example.test.org`,
+      `new-member-00000007-until-${over}`,
+      `new-member-00000008-after-${over}@example.test`,
+      `my-new-member-00000009-until-${over}@example.test`,
+      `new-member-jane-until-${over}@example.test`,
+      `new-member-000000111-until-${over}@example.test`,
+      "someone@example.test",
+    ]
+    for (const username of kept) add(username)
+    const forgotten = add(usernameOf("0000000a", -5))
+    const dev = await start(SITE)
     await dev.get("/dev-login")
-    await expectDeleted(FORGOTTEN)
-    expect(names()).toEqual(kept.map(([username]) => username))
+    await expectDeleted(forgotten)
+    expect(names()).toEqual(kept)
   })
 
-  it("is read again at a sign-in, for what was not over when the dev server started", async () => {
-    add(FORGOTTEN, `dev-login until ${inMinutes(5)}`)
-    const dev = await start("export default { authority, clientId }")
+  it("is looked for again at a sign-in, for what was not over when the dev server started", async () => {
+    const forgotten = add(usernameOf("0000000a", 5))
+    const dev = await start(SITE)
     await dev.signIn("member")
     vi.setSystemTime(Date.now() + 6 * MINUTE)
-    expect(names()).toContain(FORGOTTEN)
+    expect(names()).toContain(forgotten)
     await dev.signIn("member")
-    await expectDeleted(FORGOTTEN)
+    await expectDeleted(forgotten)
+  })
+
+  it("does not keep the others when it cannot be deleted, and is reported", async () => {
+    const stuck = ["0000000a", "0000000c"].map((digits) =>
+      add(usernameOf(digits, -5), true),
+    )
+    const others = ["0000000b", "0000000d"].map((digits) =>
+      add(usernameOf(digits, -5)),
+    )
+    const dev = await start(SITE)
+    await dev.get("/dev-login")
+    for (const username of others) await expectDeleted(username)
+    expect(names()).toEqual(stuck)
+    await vi.waitFor(() => {
+      const report = dev.log.find((line) => line.includes("Forgotten accounts"))
+      for (const username of stuck) expect(report).toContain(username)
+    })
   })
 })
 
