@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -502,6 +503,53 @@ export const me = (overrides: Partial<MeDto> = {}): MeDto => ({
       }
     const totals = (from) => from.match(/\d+ of \d+ handlers$/gm)
     assert.deepEqual(totals(again), totals(output))
+  })
+
+  test("lists an answer written outside of its handler, and calls nothing of its file done", () => {
+    const loose = "test/loose.ts"
+    write(
+      loose,
+      `import { respond } from "@lyrolab/frontend-shared/orval/testing"
+import { getNotesControllerFindMockHandler } from "@/api/generated/notes/notes.msw"
+${IMPORTS}
+server.use(http.get("*/api/v1/me", () => HttpResponse.error()))
+const accepted = respond(202, { id: "1" })
+server.use(getNotesControllerFindMockHandler(accepted))
+`,
+    )
+    const result = lyroOrval("rewrite", loose)
+    rmSync(join(web, loose))
+    assert.match(result.output, /^Done: 0 of 2 /m)
+    assert.match(result.output, /^Generated, .*: 2 of 2 /m)
+    const line = 5 + IMPORTS.split("\n").length - 1
+    assert.ok(
+      result.output
+        .split("Outside of any handler, left to move: 1\n")[1]
+        ?.startsWith(`  ${loose}:${line}  Do not write an answer here.`),
+      result.output,
+    )
+  })
+
+  test("stops before it writes when Oxlint cannot read a file, or fails", () => {
+    const broken = "test/broken.ts"
+    const handler = `${IMPORTS}server.use(http.get("*/api/v1/me", () => HttpResponse.error()))\n`
+    const stops = (text, reason) => {
+      write(broken, text)
+      const result = lyroOrval("rewrite", broken)
+      assert.equal(result.status, 1, result.output)
+      assert.match(result.output, reason)
+      assert.doesNotMatch(result.output, /Done/)
+      assert.equal(read(broken), text)
+    }
+    stops(`${handler}const = 1\n`, /test\/broken\.ts: Unexpected token/)
+
+    // In place of the real one, which is further up.
+    const oxlint = "node_modules/.bin/oxlint"
+    write(oxlint, `#!/bin/sh\necho '{ "diagnostics": [] }'\nexit 2\n`)
+    chmodSync(join(web, oxlint), 0o755)
+    stops(handler, /oxlint stopped with code 2/)
+    rmSync(join(web, oxlint))
+    rmSync(join(web, broken))
   })
 })
 

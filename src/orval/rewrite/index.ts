@@ -5,7 +5,14 @@ import ts from "typescript"
 import { lintAnswers } from "../oxlint.js"
 import { createAnswers, type Names } from "./answers.js"
 import { handlerFiles, readClient } from "./client.js"
-import { applyEdits, stands, unitAt, type Edit, type Unit } from "./edits.js"
+import {
+  applyEdits,
+  placeBefore,
+  stands,
+  unitAt,
+  type Edit,
+  type Unit,
+} from "./edits.js"
 import { Fixtures } from "./fixtures.js"
 import { findGenerated } from "./given.js"
 import { rewriteHandlers, TESTING } from "./handlers.js"
@@ -28,6 +35,13 @@ export interface RewriteResult {
   files: Map<string, string>
   /** Every handler found. */
   found: Report[]
+  /** What the lint rule refuses outside of them. */
+  loose: (Reason & { file: string })[]
+}
+
+interface Reason {
+  line: number
+  why: string
 }
 
 interface Report {
@@ -38,7 +52,7 @@ interface Report {
   /** Generated with its answer in order, generated with an answer to move yet, or left alone. */
   state: "done" | "answer" | "untouched"
   /** Each answer to move, or why the handler itself is left. */
-  reasons: { line: number; why: string }[]
+  reasons: Reason[]
 }
 
 interface Import {
@@ -100,24 +114,26 @@ const writeDraft = (project: ReturnType<typeof openProject>, draft: Draft) => {
   ])
 }
 
+const lineAt = (source: ts.SourceFile, position: number) =>
+  source.getLineAndCharacterOfPosition(position).line + 1
+
 /** What became of a handler. */
 const report = (
   { file, source }: Draft,
   handler: Unit,
-  /** What the lint rule says of its answers. */
-  reports: { why: string }[],
+  /** What the lint rule says of its answers, or of some that may be. */
+  reports: Reason[],
 ): Report => {
-  const lineOf = ({ at }: Unit) =>
-    source.getLineAndCharacterOfPosition(at).line + 1
+  const lineOf = ({ at }: Unit) => lineAt(source, at)
   const left = handler.refused
     ? [handler]
     : [...new Set(handler.answers.filter((answer) => !stands(answer)))]
-  const reasons = left.map((unit) => ({
-    line: lineOf(unit),
-    why: unit.refused ?? "a handler that stays as it is shares this answer",
-  }))
-  if (reasons.length === 0)
-    for (const { why } of reports) reasons.push({ line: lineOf(handler), why })
+  const reasons = left.length
+    ? left.map((unit) => ({
+        line: lineOf(unit),
+        why: unit.refused ?? "a handler that stays as it is shares this answer",
+      }))
+    : reports
   return {
     file,
     line: lineOf(handler),
@@ -147,12 +163,11 @@ export const rewrite = async ({
     project.specifier(join(fixtureFolder, "any.ts"), model),
   )
 
-  const startDraft = (file: string): Draft | undefined => {
+  const startDraft = (file: string): Draft => {
     const source = program.getSourceFile(file)
     if (!source) throw new Error(`${file} is not in the project`)
     const calls = findHandlers(checker, source)
     const generatedCalls = findGenerated(checker, source, handlers)
-    if (calls.length + generatedCalls.length === 0) return undefined
     const draft: Draft = {
       file,
       source,
@@ -200,20 +215,21 @@ export const rewrite = async ({
       .filter(
         (file) => !file.startsWith(client) && !file.startsWith(fixtureFolder),
       )
-      .flatMap((file) => startDraft(file) ?? [])
+      .map(startDraft)
   // The first time finds the answers that fixtures are written from, wherever they are.
   startDrafts()
   const drafts = startDrafts()
 
   // What no longer compiles goes back to what it was, until the rest does.
-  for (let changed = drafts; changed.length > 0;) {
+  const edited = drafts.filter(({ edits }) => edits.length > 0)
+  for (let changed = edited; changed.length > 0;) {
     const written = new Map(
-      drafts.map((draft) => [draft, writeDraft(project, draft)]),
+      edited.map((draft) => [draft, writeDraft(project, draft)]),
     )
     const next = project.compile(
       new Map([
         ...fixtures.written,
-        ...drafts.map(
+        ...edited.map(
           (draft) => [draft.file, written.get(draft)!.text] as const,
         ),
       ]),
@@ -249,7 +265,7 @@ export const rewrite = async ({
     })
   }
 
-  const result: RewriteResult = { files: new Map(), found: [] }
+  const result: RewriteResult = { files: new Map(), found: [], loose: [] }
   const written = drafts.map((draft) =>
     writeDraft(project, {
       ...draft,
@@ -270,11 +286,17 @@ export const rewrite = async ({
       if (fixture && stands(unit)) result.files.set(from, fixture)
     }
     const own = places.filter(({ unit }) => draft.handlers.includes(unit))
+    const reports = lint[index]!.map(({ at, why }) => ({
+      unit: unitAt({ text, places: own }, at),
+      line: lineAt(source, placeBefore(written[index]!, at)),
+      why,
+    }))
+    const loose = reports.filter(({ unit }) => !unit)
+    result.loose.push(...loose.map(({ line, why }) => ({ file, line, why })))
     for (const unit of draft.handlers) {
-      const reports = lint[index]!.filter(
-        ({ at }) => unitAt({ text, places: own }, at) === unit,
-      )
-      result.found.push(report(draft, unit, reports))
+      const its = reports.filter((one) => one.unit === unit)
+      // The name of a loose answer may be all that a handler holds.
+      result.found.push(report(draft, unit, its.length ? its : loose))
     }
   }
   return result

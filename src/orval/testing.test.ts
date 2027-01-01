@@ -149,6 +149,34 @@ it.each([
   },
 )
 
+it("tries the path as it was asked first, with a slash at its end", async () => {
+  const check = checkAnswers(server, {
+    contract: describeApi("slash.json", "/v1/me/", "string"),
+  })
+  let answer: string | object = "Ada"
+  server.use(http.get("*/api/v1/me/", () => HttpResponse.json(answer)))
+  await fetch("http://app.test/api/v1/me/")
+  await check()
+  answer = { wrong: true }
+  await fetch("http://app.test/tenant/api/v1/me/")
+  await expect(check()).rejects.toThrow("GET /v1/me/: must be string")
+})
+
+it("leaves out what is not described when the prefix is the root", async () => {
+  const check = checkAnswers(server, {
+    contract: describeApi("root.json", "/notes/{noteId}", "string"),
+    prefix: "/",
+  })
+  server.use(
+    http.get("https://cdn.test/images/foo", () => HttpResponse.json({})),
+    http.get("*/notes/:noteId", () => HttpResponse.json({ wrong: true })),
+  )
+  await fetch("https://cdn.test/images/foo")
+  await check()
+  await fetch("http://app.test/notes/1")
+  await expect(check()).rejects.toThrow("GET /notes/{noteId}: must be string")
+})
+
 it("leaves an answer that comes late out of the next test", async () => {
   const check = checkAnswers(server, {
     contract: describeApi("late.json", "/notes/{noteId}", "string"),

@@ -35,7 +35,7 @@ const rewriteFiles = async (args: string[]) => {
   // TypeScript is slow to load, and only this command needs it.
   const { rewrite, writeFiles } = await import("./rewrite/index.js")
   const folder = process.cwd()
-  const { files, found } = await rewrite({
+  const { files, found, loose } = await rewrite({
     folder,
     ...(positionals.length && {
       files: positionals.map((file) => resolve(file)),
@@ -54,6 +54,10 @@ const rewriteFiles = async (args: string[]) => {
         console.log(`    ${name}:${reason.line}  ${reason.why}`)
     }
   }
+  if (loose.length > 0)
+    console.log(`Outside of any handler, left to move: ${loose.length}`)
+  for (const { file, line, why } of loose)
+    console.log(`  ${relative(folder, file)}:${line}  ${why}`)
   if (values["dry-run"] || files.size === 0) return
   writeFiles(files)
   try {

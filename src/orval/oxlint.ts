@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { extname, join } from "node:path"
+import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 // The lint rules ship as they are: this is their path from src/ and from dist/.
@@ -15,18 +15,40 @@ interface Diagnostic {
   labels: { span: { offset: number } }[]
 }
 
-/** All that a project's Oxlint reports in a folder, without the list of exceptions. */
+const UNUSED_DIRECTIVE = /^Unused \S+-disable/
+
+/**
+ * All that a project's Oxlint reports in a folder, without the list of exceptions. It throws when
+ * Oxlint could not read or check every file.
+ */
 export const runOxlint = async (
   project: string,
   cwd = project,
+  /** What to call the files of the folder. */
+  names = new Map<string, string>(),
 ): Promise<Diagnostic[]> => {
-  const { code, stdout } = await runCommand(
+  const { code, output, stdout } = await runCommand(
     [findCommand(project, "oxlint"), "--format", "json"],
     { cwd, env: { [COUNTING]: "true" }, quiet: true },
   )
-  if (!stdout.startsWith("{"))
-    throw new Error(`oxlint stopped with code ${code}:\n${stdout}`)
-  return (JSON.parse(stdout) as { diagnostics: Diagnostic[] }).diagnostics
+  const stopped = (why: string) =>
+    new Error(`oxlint stopped with code ${code}:\n${why}`)
+  if (!stdout.startsWith("{")) throw stopped(output)
+  const { diagnostics } = JSON.parse(stdout) as { diagnostics: Diagnostic[] }
+  const found = diagnostics.map((one) => ({
+    ...one,
+    filename: names.get(one.filename) ?? one.filename,
+  }))
+  // What a rule reports has its code. A file that does not parse, or a rule that throws, has none.
+  const failures = found.filter(
+    (one) => !one.code && !UNUSED_DIRECTIVE.test(one.message),
+  )
+  if (failures.length > 0)
+    throw stopped(
+      failures.map((one) => `${one.filename}: ${one.message}`).join("\n"),
+    )
+  if (code !== 0 && !(code === 1 && found.length > 0)) throw stopped(output)
+  return found
 }
 
 /** What `answers-from-fixtures` refuses in each of these files, and where. */
@@ -45,13 +67,16 @@ export const lintAnswers = async (
         rules: { "lyrolab/answers-from-fixtures": "error" },
       }),
     )
-    const names = files.map(({ file }, index) => `${index}${extname(file)}`)
-    for (const [index, { text }] of files.entries())
-      writeFileSync(join(folder, names[index]!), text)
-    const found = await runOxlint(project, folder)
-    return files.map(({ text }, index) =>
+    const names = new Map<string, string>()
+    for (const [index, { file, text }] of files.entries()) {
+      const name = `${index}-${basename(file)}`
+      names.set(name, file)
+      writeFileSync(join(folder, name), text)
+    }
+    const found = await runOxlint(project, folder, names)
+    return files.map(({ file, text }) =>
       found
-        .filter(({ filename }) => filename === names[index])
+        .filter(({ filename }) => filename === file)
         .map(({ message, labels: [label] }) => ({
           // Oxlint counts bytes.
           at: Buffer.from(text).toString("utf8", 0, label!.span.offset).length,

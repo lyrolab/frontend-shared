@@ -27,7 +27,7 @@ export const stands = ({ refused, within }: Unit): boolean =>
 interface Written {
   text: string
   /** Where each edit ended up in the text. */
-  places: { start: number; end: number; unit: Unit }[]
+  places: { start: number; end: number; unit: Unit; edit: Edit }[]
 }
 
 /** Applies the edits of the units that stand. An edit may keep parts of what it replaces. */
@@ -49,7 +49,7 @@ export const applyEdits = (source: string, edits: Edit[]): Written => {
       for (const part of edit.parts)
         if (typeof part === "string") text += part
         else write(part, edit)
-      places.push({ start: from, end: text.length, unit: edit.unit })
+      places.push({ start: from, end: text.length, unit: edit.unit, edit })
       at = edit.end
     }
     text += source.slice(at, end)
@@ -63,3 +63,13 @@ export const unitAt = ({ places }: Written, position: number) =>
   places
     .filter(({ start, end }) => start <= position && position <= end)
     .toSorted((a, b) => a.end - a.start - (b.end - b.start))[0]?.unit
+
+/** Where a position of the written text was before: within an edit, where that edit starts. */
+export const placeBefore = ({ places }: Written, position: number) => {
+  const around = places.findLast(
+    ({ start, end }) => start <= position && position < end,
+  )
+  if (around) return around.edit.start
+  const last = places.findLast(({ end }) => end <= position)
+  return last ? last.edit.end + position - last.end : position
+}

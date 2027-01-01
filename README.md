@@ -633,7 +633,7 @@ It lists every handler in one of three groups, with its line before the change:
 | `Generated, with an answer left to move to a fixture` | is generated, and its answer is still in the test, or may be: it lacks a field, has no fixture, or is made elsewhere.                                                                                    |
 | `Left as they are`                                    | is as it was: an address held in a variable that is not made of constants only, or that no generated handler has, another status than the description's, headers, or a function that lets calls through. |
 
-Write the fixture an answer lacks, and run the script again: it moves the answer, and lists those that remain. Until then, [the list of lint exceptions](#lint-rules) holds the answers written in a handler: run `lyro-orval exceptions` before the script, and after. An answer that a variable holds is in this command's list only.
+Write the fixture an answer lacks, and run the script again: it moves the answer, and lists those that remain. Until then, [the list of lint exceptions](#lint-rules) holds the answers written in a handler: run `lyro-orval exceptions` before the script, and after. An answer that a variable holds is in this command's list only. What the lint rule refuses outside of any handler, such as `const accepted = respond(202, { … })`, comes after the groups, and no handler of that file counts as done. A file that Oxlint cannot read stops the script before it writes anything.
 
 Before running it, move the types the tests use to those of the new client (`@/api/generated/model`): an answer typed by the old client often does not fit the new one. After it, run the tests.
 
