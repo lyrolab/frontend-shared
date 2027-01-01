@@ -550,6 +550,30 @@ describe("the session file", () => {
     expect(crossed.status).toBe(403)
   })
 
+  it("is named when it cannot be used", async () => {
+    const dev = await start("")
+    for (const [text, reason] of [
+      ["export default {", ""],
+      ["throw new Error('No such variable')", "No such variable"],
+      ["export const session = {}", "has no default export"],
+      ["export default null", ""],
+      ["export default { clientId: 'web' }", "`authority`"],
+      [
+        "export default ({ env }) => ({ authority: env.NOT_SET + '/realms/app' })",
+        "undefined/realms/app is not an address",
+      ],
+    ] as const) {
+      app?.write("e2e/session.ts", `// ${text.length}\n${text}`)
+      const reply = await dev.signIn("member")
+      expect(reply.status, text).toBe(500)
+      const { error } = JSON.parse(reply.text) as { error: string }
+      expect(error).toMatch(/^e2e\/session\.ts cannot be used: /)
+      expect(error).toContain(reason)
+      const headers = { Host: "rebound.test", Origin: "http://rebound.test" }
+      expect((await dev.signIn("member", headers)).status).toBe(403)
+    }
+  })
+
   it("is read again once it changes, or a file it imports does", async () => {
     const dev = await start(
       `import { accounts } from "./accounts"

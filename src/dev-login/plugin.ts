@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path"
 import type { Plugin, ViteDevServer } from "vite"
 import { createAccounts, type Accounts, type Loans } from "./accounts.js"
 import { findUp, originOf } from "./address.js"
-import { examine, type Accepted } from "./guard.js"
+import { examine, isFromThisMachine, type Accepted } from "./guard.js"
 import { readJson } from "./http.js"
 import { renderPage, type PageContent } from "./page.js"
 import { MEMBERS_PATH, SESSION_PATH, SIGN_IN_PATH } from "./paths.js"
@@ -83,6 +83,9 @@ interface Served {
   accounts: Accounts
 }
 
+const messageOf = (error: unknown) =>
+  error instanceof Error ? error.message : String(error)
+
 /** When each file last changed. */
 const stampOf = (files: string[]) =>
   files.map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs).join()
@@ -122,7 +125,10 @@ const createLoader = (server: ViteDevServer) => {
 
   return (origin: string) => {
     if (loaded && loaded.key === keyOf(origin)) return loaded.served
-    const current = { key: keyOf(origin), served: load(origin) }
+    const served = load(origin).catch((error: unknown) => {
+      throw new Error(`${SESSION_FILE} cannot be used: ${messageOf(error)}`)
+    })
+    const current = { key: keyOf(origin), served }
     loaded = current
     current.served.then(
       () => {
@@ -251,15 +257,19 @@ export const devLogin = (options: DevLoginOptions = {}): Plugin => ({
   enforce: "pre",
   configureServer(server) {
     const load = createLoader(server)
+    const given = options.origin && new URL(options.origin).origin
 
     const handle = async (
       request: IncomingMessage,
       response: ServerResponse,
       url: URL,
     ) => {
-      const main = options.origin
-        ? new URL(options.origin).origin
-        : originOf(server)
+      if (!isFromThisMachine(request))
+        throw new Refusal(
+          403,
+          "The dev sign-in answers only the machine it runs on.",
+        )
+      const main = given ?? originOf(server)
       const served = main
         ? await load(main).catch((error: unknown) => error as Error)
         : new Error("The dev server's address is unknown: set `origin`")

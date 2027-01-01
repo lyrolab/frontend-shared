@@ -10,6 +10,11 @@ const LOOPBACK = [
 const isLocalName = (hostname: string) =>
   hostname === "localhost" || hostname.endsWith(".localhost")
 
+export const isHttpAddress = (address: unknown): address is string =>
+  typeof address === "string" &&
+  URL.canParse(address) &&
+  /^https?:$/.test(new URL(address).protocol)
+
 /** Whether an address can only be this machine. */
 export const isLoopback = (url: string): boolean => {
   const { hostname } = new URL(url)

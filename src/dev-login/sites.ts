@@ -1,3 +1,4 @@
+import { isHttpAddress } from "./http.js"
 import type { Account, Credentials, SessionDefinition, Site } from "./types.js"
 
 /** Long enough for the password policies of our realms, and worth nothing: only a local Keycloak knows it. */
@@ -45,13 +46,17 @@ export const resolveSites = (
   definition: Site | Site[],
   origin: string,
 ): ResolvedSite[] => {
-  const sites = [definition].flat().map((site) => ({
-    site,
-    origin: addressOf(site, origin),
-    named: Object.entries(site.accounts ?? { member: {} }).map(
-      ([name, given]) => completeAccount(name, given),
-    ),
-  }))
+  const sites = [definition].flat().map((site) => {
+    if (!isHttpAddress(site.authority))
+      throw new Error(`the \`authority\` ${site.authority} is not an address`)
+    return {
+      site,
+      origin: addressOf(site, origin),
+      named: Object.entries(site.accounts ?? { member: {} }).map(
+        ([name, given]) => completeAccount(name, given),
+      ),
+    }
+  })
   const names = sites.flatMap(({ named }) => named.map(({ name }) => name))
   const twice = names.find((name, index) => names.indexOf(name) !== index)
   if (twice) throw new Error(`Two accounts are named ${twice}`)

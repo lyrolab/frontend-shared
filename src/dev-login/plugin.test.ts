@@ -221,6 +221,19 @@ describe("a request from another site", () => {
     )
   })
 
+  it("cannot have the page loaded ahead, which would look like the person's own request", async () => {
+    for (const purpose of ["prefetch", "prefetch;prerender", "anything"])
+      for (const site of ["none", "same-origin", "cross-site"]) {
+        const ahead = {
+          ...link,
+          "Sec-Fetch-Site": site,
+          "Sec-Purpose": purpose,
+        }
+        expectRefusal(await server.get("/dev-login?as=member", ahead))
+        expectRefusal(await server.get("/dev-login", ahead))
+      }
+  })
+
   it("gets no session without saying where it comes from", async () => {
     expectRefusal(
       await send(`${server.origin}/dev-login/session`, {
@@ -248,6 +261,45 @@ it("answers no other machine, whatever address it gives", async ({ skip }) => {
   expect(reply.text).toContain("only the machine it runs on")
   expect((await open.signIn("member")).status).toBe(200)
   await open.close()
+})
+
+it("answers no other machine through a proxy, and reads no file for it", async () => {
+  const other = createApp(`
+    globalThis.reads = (globalThis.reads ?? 0) + 1
+    export default { authority: "${identity.authority}", clientId: "web" }`)
+  const fronted = await startDevServer(other)
+  const reads = () => (globalThis as unknown as { reads?: number }).reads
+  try {
+    for (const forwarded of [
+      "192.0.2.7",
+      "192.0.2.7, 127.0.0.1",
+      "127.0.0.1, 192.0.2.7",
+      "127.0.0.1,2001:db8::1",
+      "[2001:db8::1]:4711",
+      "::ffff:192.0.2.7",
+      "unknown",
+    ]) {
+      const headers = { "X-Forwarded-For": forwarded }
+      const reply = await fronted.signIn("member", headers)
+      expectRefusal(reply)
+      expect(reply.text).toContain("only the machine it runs on")
+      expectRefusal(await fronted.get("/dev-login", headers))
+    }
+    expect(reads()).toBeUndefined()
+    for (const forwarded of [
+      "127.0.0.1",
+      "::1, ::ffff:127.0.0.1",
+      "[::1]:4711, 127.0.0.1:4712",
+    ])
+      expect(
+        (await fronted.signIn("member", { "X-Forwarded-For": forwarded }))
+          .status,
+      ).toBe(200)
+    expect(reads()).toBe(1)
+  } finally {
+    await fronted.close()
+    other.remove()
+  }
 })
 
 it("never lets an answer be kept", async () => {
@@ -334,6 +386,40 @@ describe("the address it answers", () => {
     app.write(".worker/runtime.json", runtime(server.port, "stopped"))
     expectRefusal(await server.signIn("member", worker))
     expect((await server.signIn("member")).status).toBe(200)
+  })
+
+  it("is its own when that file is malformed, or names another machine", async () => {
+    const naming = (origin: unknown) =>
+      JSON.stringify({
+        status: "running",
+        services: { web: { privatePort: server.port, origin } },
+      })
+    for (const text of [
+      "",
+      "{",
+      "null",
+      "[]",
+      '{"status":"running"}',
+      '{"status":"running","services":{"web":null}}',
+      naming(undefined),
+      naming(5),
+      naming("app"),
+      naming("file://localhost/app"),
+      naming("http://app.test:4321"),
+      naming("http://192.0.2.7:4321"),
+      naming("http://localhost.app.test"),
+    ]) {
+      app.write(".worker/runtime.json", text)
+      expect((await server.signIn("member")).status, text).toBe(200)
+      for (const host of ["app.test:4321", "192.0.2.7:4321"])
+        expectRefusal(
+          await server.signIn("member", {
+            Host: host,
+            Origin: `http://${host}`,
+          }),
+        )
+    }
+    app.write(".worker/runtime.json", "{}")
   })
 
   it("is the one of the `origin` option", async () => {

@@ -1,8 +1,20 @@
 import type { IncomingMessage } from "node:http"
 import { isLoopback } from "./http.js"
 
-const isThisMachine = (address = "") =>
+const isThisMachine = (address = ""): boolean =>
   address === "::1" || /^(?:::ffff:)?127\./.test(address)
+
+/** Whether this machine sent a request, and not another one through a proxy that runs here. */
+export const isFromThisMachine = ({
+  socket,
+  headers,
+}: IncomingMessage): boolean => {
+  const forwarded = String(headers["x-forwarded-for"] ?? "")
+    .split(",")
+    .map((address) => address.trim().replace(/^\[(.*)\](?::\d+)?$/, "$1"))
+    .filter(Boolean)
+  return [socket.remoteAddress, ...forwarded].every(isThisMachine)
+}
 
 /** A request the dev sign-in answers. */
 export interface Accepted {
@@ -18,15 +30,10 @@ export interface Accepted {
  * both be exact. Another site can only link to the page.
  */
 export const examine = (
-  { socket, method, headers }: IncomingMessage,
+  { method, headers }: IncomingMessage,
   isPage: boolean,
   origins: string[],
 ): Accepted | { refusal: string } => {
-  if (!isThisMachine(socket.remoteAddress))
-    return {
-      refusal: "The dev sign-in answers only the machine it runs on.",
-    }
-
   const host = headers.host ?? headers[":authority"]
   const origin = origins.find((own) => new URL(own).host === host)
   if (!origin) {
@@ -40,6 +47,10 @@ export const examine = (
           : "The dev sign-in answers only at the app's own address.",
     }
   }
+
+  // Another site can have the page loaded ahead, which the browser then sends as if the person asked.
+  if (headers["sec-purpose"] !== undefined)
+    return { refusal: "The dev sign-in is not loaded ahead." }
 
   const site = headers["sec-fetch-site"]
   const isSameOrigin = site === undefined || site === "same-origin"

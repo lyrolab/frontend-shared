@@ -219,7 +219,7 @@ export default defineSession(({ env, origin }) => [
 
 | Option                     | Default                | Purpose                                                                                                                                                                     |
 | -------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `authority`                | required               | The identity server. Accounts are created only in a Keycloak on this machine; elsewhere they must exist.                                                                    |
+| `authority`                | required               | The identity server. Accounts are created and deleted only in a Keycloak on this machine; elsewhere they must exist.                                                        |
 | `accounts`                 | `{ member: {} }`       | Name to `{ username, email, password }`, each with a default. A name belongs to one site.                                                                                   |
 | `subdomain`                | none                   | The site's subdomain of the dev server's address.                                                                                                                           |
 | `home`                     | `/`                    | The page `/dev-login` opens once signed in.                                                                                                                                 |
@@ -227,17 +227,19 @@ export default defineSession(({ env, origin }) => [
 | `cleanUp(account)`         | none                   | Removes what `prepare` made for an account of `newMember`. The account is given back only once this succeeds: it is tried again until then, so it must accept to run twice. |
 | `pool`                     | none                   | `{ borrow(like), giveBack(account) }` of the project's own: `newMember` borrows there instead of creating an account.                                                       |
 | `loanMinutes`              | `10`                   | When an account of `newMember` is taken back from a script that never released it, counted from the end of `prepare`.                                                       |
-| `keycloakAdmin`            | `admin` / `admin`      | Keycloak's administrator.                                                                                                                                                   |
+| `keycloakAdmin`            | `admin` / `admin`      | Keycloak's administrator. The default is for a Keycloak on this machine alone.                                                                                              |
 | `session`                  | `"oidc"`               | `"cookie"` for an app whose server keeps the session: see below.                                                                                                            |
 | `clientId`, `scope`        | `openid profile email` | The app's OIDC client and the scope it asks.                                                                                                                                |
 | `storage`, `storagePrefix` | `"session"`, `"oidc."` | Where the app's `WebStorageStateStore` keeps the session, and its `prefix`.                                                                                                 |
 | `alsoStore`                | none                   | Other entries the app expects in that storage.                                                                                                                              |
 
-`prepare` and `cleanUp` get the account with its `id` in the local Keycloak, `origin`, `headers()`, which signs in and returns what makes a request to the API theirs, and `keycloak(method, path, body)`, which calls the realm's admin API. `like` is what `newMember({ like: "admin" })` asked for: a named account, or any kind the site's `pool` knows. A seed command can create the same accounts with `keycloakAdmin(authority).ensureUser({ username, password })`, which returns the id.
+`prepare` and `cleanUp` get the account with its `id` in the local Keycloak, `origin`, `headers()`, which signs in and returns what makes a request to the API theirs, and `keycloak(method, path, body)`, which calls the realm's admin API. Elsewhere than on this machine, that call needs `keycloakAdmin`, and a `POST` or a `DELETE` only reaches what an existing user has, such as `/users/<id>/logout`. `like` is what `newMember({ like: "admin" })` asked for: a named account, or any kind the site's `pool` knows. A seed command can create the same accounts with `keycloakAdmin(authority).ensureUser({ username, password })`, which returns the id.
 
 A dev server that is killed cannot run `cleanUp`. The accounts it created in the local Keycloak carry a time, as the label of their password, which a running dev server keeps ten minutes ahead until it has given them back. Once that time is over, any dev server on the same realm deletes them, when it loads the session file, signs someone in or creates an account.
 
 Nobody signs in with an account whose loan is over, and it is given back only once the sign-ins in progress are finished. A session opened before that lasts as long as the identity server allows: a `pool` that lends the same accounts again can end their sessions in `giveBack`.
+
+Keep the passwords of a `pool` in the environment and read them from `env`: a Vite dev server can serve `e2e/session.ts` itself, to other machines too when it listens on all addresses.
 
 For a session in a cookie, the plugin follows the app's own sign-in over HTTP, fills in the identity server's form and hands the browser the cookies the app's server set, `__Host-` ones included:
 
@@ -256,8 +258,9 @@ It reads the form from the page's HTML, so the identity server must not draw it 
 - It exists in `vite dev` only. A build and `vite preview` contain no trace of it, nor of `e2e/session.ts`.
 - `/dev-login` answers only requests from this machine, addressed exactly to the dev server's own address. A foreign name that points to this machine gets a 403.
 - It gives a session or an account only to a page of that same address. Another site or another local port gets a 403, and cannot show the page in a frame.
-- A link on another site, such as a web chat, opens the page with its buttons. It signs nobody in, even with `?as=member`: the person presses a button there.
-- That address is the one `worker up` gives, or else the one Vite prints. `devLogin({ origin })` names it when something else stands in front of the dev server. To the plugin, whatever stands in front is this machine: it must not be reachable from another one.
+- A link on another site, such as a web chat, opens the page with its buttons. It signs nobody in, even with `?as=member`: the person presses a button there. Nor does a page the browser loads ahead. An address the person types or pastes does sign in at once, even one of another site that redirects to `/dev-login?as=member`.
+- That address is the one `worker up` gives when it is a local one, or else the one Vite prints. `devLogin({ origin })` names any other.
+- Every program on this machine counts as this machine, those in containers included. So does whatever stands in front of the dev server: it must not be reachable from another one. A request that comes from another machine by its `X-Forwarded-For` gets a 403.
 - Its answers are never cached, and it logs no token and no password. A Playwright trace holds the session it used, as it holds every request.
 
 These rules cover the plugin's own address, not the session once the browser has it. Tokens in storage belong to one address, port included, but **browsers share cookies between all ports of a host name**: with an app at `http://localhost:5173`, every other server on `localhost` receives its session cookie, and can replace it. Open an app that keeps its session in a cookie at a local name of its own, such as `http://my-app.localhost:5173`.

@@ -81,7 +81,7 @@ before(async () => {
   browser = await chromium.launch({
     // Where Vite listens: `localhost` is an IPv6 address on some machines.
     args: [
-      `--host-resolver-rules=MAP rebound.test ${family === "IPv6" ? `[${address}]` : address}`,
+      `--host-resolver-rules=MAP rebound.test ${family === "IPv6" ? `[${address}]` : address}, MAP chat.test 127.0.0.1`,
     ],
   })
 })
@@ -272,6 +272,47 @@ test("a link on another site opens the page, and signs in only once pressed ther
   await page.getByRole("button", { name: "member" }).click()
   assert.equal(await status(page), MEMBER)
 })
+
+for (const kind of ["prefetch", "prerender"])
+  for (const host of ["chat.test", "localhost"])
+    test(
+      `a page at ${host} cannot sign anyone in by a ${kind}`,
+      { timeout: 30_000 },
+      async (t) => {
+        const target = `${at.web}/dev-login?as=admin`
+        const rules = { [kind]: [{ urls: [target], eagerness: "immediate" }] }
+        const site = createHttpServer((_, response) => {
+          response.writeHead(200, { "Content-Type": "text/html" })
+          response.end(
+            `<script type="speculationrules">${JSON.stringify(rules)}</script><a href="${target}">In</a>`,
+          )
+        })
+        t.after(() => {
+          site.closeAllConnections()
+          site.close()
+        })
+        const loadedAhead = new Promise((resolve) => {
+          dev.httpServer.on("request", ({ headers }) => {
+            if (headers["sec-purpose"]?.includes(kind)) resolve()
+          })
+        })
+        const page = await newPage()
+        const issued = identity.issued.length
+        await page.goto(`http://${host}:${await listen(site)}`)
+        await loadedAhead
+        await page.waitForTimeout(300)
+        await page.getByRole("link", { name: "In" }).click()
+        await page.getByRole("button", { name: "admin" }).waitFor()
+        await page.waitForLoadState("networkidle")
+        assert.equal(page.url(), target)
+        assert.equal(await page.getByRole("status").textContent(), "")
+        assert.equal(identity.issued.length, issued)
+
+        await page.goto(target)
+        await page.waitForURL(`${at.web}/`)
+        assert.equal(await status(page), "Signed in as admin@example.test")
+      },
+    )
 
 test("another local site cannot obtain a session", async () => {
   open.site = createHttpServer((_, response) => {

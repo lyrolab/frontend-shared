@@ -1,4 +1,4 @@
-import { isLoopback, readJson, send } from "./http.js"
+import { isHttpAddress, isLoopback, readJson, send } from "./http.js"
 import type { Account, Credentials, KeycloakAnswer } from "./types.js"
 
 const REALM = /^(.*)\/realms\/([^/]+)\/?$/
@@ -21,16 +21,28 @@ const LOCAL_ADMIN: Credentials = { username: "admin", password: "admin" }
 
 /** Whether accounts may be created there: never in a Keycloak other people use. */
 export const isLocalKeycloak = (authority: string) =>
-  isLoopback(authority) && REALM.test(authority)
+  isHttpAddress(authority) && isLoopback(authority) && REALM.test(authority)
 
-/** Keycloak's admin API for the realm at `authority`. */
-export const keycloakAdmin = (
-  authority: string,
-  credentials: Credentials = LOCAL_ADMIN,
-) => {
+/** What exists in a realm stays there: only what an existing user has can be added or removed. */
+const keepsAccounts = (method: string, realm: string, { pathname }: URL) =>
+  ["GET", "PUT"].includes(method) ||
+  (pathname.startsWith(`${realm}/`) &&
+    /^\/users\/[\w-]+\/[\w-]+(?:\/|$)/.test(pathname.slice(realm.length)))
+
+/**
+ * Keycloak's admin API for the realm at `authority`. Elsewhere than on this machine, it needs the
+ * administrator's credentials, and neither creates nor deletes an account.
+ */
+export const keycloakAdmin = (authority: string, given?: Credentials) => {
   const [, server, realm] = REALM.exec(authority) ?? []
+  const isLocal = isLocalKeycloak(authority)
+  const credentials = given ?? (isLocal ? LOCAL_ADMIN : undefined)
 
   const signIn = async () => {
+    if (!credentials)
+      throw new Error(
+        `${authority} is not on this machine: give the credentials of its administrator`,
+      )
     const { text } = await send(
       `${server}/realms/master/protocol/openid-connect/token`,
       {
@@ -56,7 +68,13 @@ export const keycloakAdmin = (
   ): Promise<KeycloakAnswer> => {
     if (!server || !realm)
       throw new Error(`${authority} is not the address of a Keycloak realm`)
-    const reply = await send(`${server}/admin/realms/${realm}${path}`, {
+    const base = new URL(`${server}/admin/realms/${realm}`)
+    const url = new URL(`${base.href}${path}`)
+    if (!isLocal && !keepsAccounts(method.toUpperCase(), base.pathname, url))
+      throw new Error(
+        `Nothing is created or deleted at ${authority}, which is not on this machine: ${method} ${path}`,
+      )
+    const reply = await send(url.href, {
       method,
       headers: {
         Authorization: `Bearer ${await signIn()}`,

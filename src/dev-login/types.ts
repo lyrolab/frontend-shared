@@ -20,7 +20,7 @@ export interface PreparedAccount extends Account {
   origin: string
   /** Signs in, and gives the headers that make a request to the app's API theirs. */
   headers: () => Promise<Record<string, string>>
-  /** Calls Keycloak's admin API, from the realm down: `keycloak("GET", "/users")`. */
+  /** Calls Keycloak's admin API, from the realm down: `keycloak("GET", "/users")`. Creates and deletes accounts on this machine alone. */
   keycloak: KeycloakCall
 }
 
@@ -64,7 +64,7 @@ interface CommonSite {
   pool?: Pool
   /** How long a borrowed or new account may be kept once it is prepared, in minutes: 10 by default. */
   loanMinutes?: number
-  /** Keycloak's administrator: `admin` and `admin` by default. */
+  /** Keycloak's administrator: `admin` and `admin` by default on this machine, none elsewhere. */
   keycloakAdmin?: Credentials
 }
 
