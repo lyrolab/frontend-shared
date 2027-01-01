@@ -6,8 +6,8 @@ import type { AuthRuntimeConfig } from "./config.js"
 
 const config: AuthRuntimeConfig = {
   authority: "https://identity.example/realms/acme/",
-  clientId: "quest-player",
-  redirectUri: "https://quest.example/auth/callback",
+  clientId: "example-player",
+  redirectUri: "https://app.example/auth/callback",
 }
 
 const actions = [
@@ -27,7 +27,7 @@ describe("account actions", () => {
     expect(url.origin + url.pathname).toBe(
       "https://identity.example/realms/acme/account/",
     )
-    expect(url.searchParams.get("referrer")).toBe("quest-player")
+    expect(url.searchParams.get("referrer")).toBe("example-player")
     expect(url.searchParams.get("referrer_uri")).toBe(config.redirectUri)
     expect(navigate).toHaveBeenCalledWith(destination)
   })
@@ -46,7 +46,7 @@ describe("account actions", () => {
       redirectMethod: "replace",
       url_state: "caller-url-state",
       extraTokenParams: { audience: "player" },
-      extraQueryParams: Object.freeze({ theme: "quest", kc_action: "wrong" }),
+      extraQueryParams: Object.freeze({ theme: "example", kc_action: "wrong" }),
     })
 
     const promise = startAccountAction(userManager, kcAction, args)
@@ -56,7 +56,7 @@ describe("account actions", () => {
     expect(request).toEqual({
       ...args,
       state: expect.any(Object),
-      extraQueryParams: { theme: "quest", kc_action: kcAction },
+      extraQueryParams: { theme: "example", kc_action: kcAction },
     })
     expect(readAccountActionState(request.state)).toEqual({
       __frontendSharedAccountAction: "v1",

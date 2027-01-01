@@ -416,6 +416,43 @@ export default { ...config, ignorePatterns: ["src/routeTree.gen.ts"] }
 { "extends": "@lyrolab/frontend-shared/tsconfig" }
 ```
 
+## Private names (GitHub Actions)
+
+Public repositories do not name private projects. The reusable workflow
+`reusable-private-names.yml` searches every tracked file, every path and the title of the pull
+request for the names in the `PRIVATE_NAMES` secret, which holds one name per line. A name may
+contain a slash, such as `owner/name`.
+
+```yaml
+name: Private names
+run-name: Private names
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  private-names:
+    uses: lyrolab/frontend-shared/.github/workflows/reusable-private-names.yml@main
+    secrets:
+      PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+```
+
+- **Whole words, any case.** Anything that is not a letter separates words, and so does a capital
+  in an identifier: the name `acme` is found in `com.example.acme`, `acme-web`, `acme2` and
+  `AcmeWidget`, not in `acmeist`.
+- **The output never contains a name.** It gives the path and line of a match, or the number of the
+  file when its path is what matches. To find file number 12, check out the searched commit
+  (`refs/pull/<number>/merge` for a pull request) and run `git ls-files | sed -n 12p`.
+- **Nothing from the pull request runs.** Its files are read as UTF-8 text by the script on `main`.
+- **Without the secret, the check says so and passes.** GitHub gives no secret to pull requests from
+  forks or Dependabot; the run on `main` checks them after the merge.
+
 ## Guidelines
 
 The full architecture guidelines ship in [`GUIDELINES.md`](./GUIDELINES.md) and are readable from

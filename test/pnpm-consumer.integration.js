@@ -217,7 +217,7 @@ test("tsconfig preset type-checks the sample", () => {
   run(join(dir, "node_modules/.bin/tsc"), ["--noEmit", "-p", "."])
 })
 
-test("auth subpath loads in a Quest-compatible React 19 consumer", () => {
+test("auth subpath loads in a React 19 consumer", () => {
   const output = run("node", [
     "--input-type=module",
     "--eval",
@@ -225,7 +225,7 @@ test("auth subpath loads in a Quest-compatible React 19 consumer", () => {
      process.stdout.write(accountActionUrl({
        authority: "https://identity.example/realms/example",
        clientId: "player",
-       redirectUri: "https://quest.example/auth/callback",
+       redirectUri: "https://app.example/auth/callback",
      }))`,
   ])
   assert.match(output.toString(), /\/realms\/example\/account\//)
