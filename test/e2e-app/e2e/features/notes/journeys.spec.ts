@@ -42,3 +42,11 @@ test("a note without words is refused", async ({ page }) => {
   await page.getByRole("button", { name: "Add" }).click()
   await expect(page.getByRole("status")).toHaveText("A note needs some words")
 })
+
+test("the project's own account signs in", async ({ request }) => {
+  const password = process.env.NOTES_PASSWORD
+  test.skip(!password, "the account comes with E2E_ENV")
+  const address = `${serviceOf("backend").url}/api/session`
+  const answer = await request.post(address, { data: { password } })
+  expect(answer.status()).toBe(200)
+})

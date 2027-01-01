@@ -24,6 +24,23 @@ const folder = mkdtempSync(join(import.meta.dirname, ".e2e-"))
 const pnpm = process.env.PNPM_BIN ?? "pnpm"
 const LEFT_OUT = ["node_modules", ".worker", ".results", "pnpm-lock.yaml"]
 
+/** What the journeys written here can use. */
+const IMPORTS = `
+import { expect, serviceOf, test } from "@lyrolab/frontend-shared/journeys"
+import { existsSync, writeFileSync } from "node:fs"
+import { setTimeout as sleep } from "node:timers/promises"
+
+const api = (path) => serviceOf("backend").url + path
+const moveTo = (now) => fetch(api("/api/clock"), { method: "PUT", body: JSON.stringify({ now }) })
+const yearOfANote = async () => {
+  const body = JSON.stringify({ title: "Now" })
+  const answer = await fetch(api("/api/notes"), { method: "POST", body })
+  return Number((await answer.json()).writtenOn.slice(0, 4))
+}
+const thisYear = new Date().getFullYear()
+const clock = { tag: "@clock" }
+`
+
 const apps = []
 let tarball
 
@@ -68,6 +85,12 @@ const createApp = (name) => {
 
   return {
     app,
+    /** Replaces the journeys of the app. */
+    write: (journeys, feature = "notes") => {
+      const home = join(app, "e2e/features", feature)
+      mkdirSync(home, { recursive: true })
+      writeFileSync(join(home, "journeys.spec.ts"), IMPORTS + journeys)
+    },
     worker,
     status,
     start,
@@ -111,7 +134,10 @@ describe("lyro-e2e", { concurrency: 4 }, () => {
     const { code, output } = await run("", "notes")
     assert.equal(code, 0, output)
     assert.match(output, /Screens \| passed \| 2 screens, 0 broken/)
-    assert.match(output, /Journeys \| passed \| 3 journeys, 0 failed/)
+    assert.match(
+      output,
+      /Journeys \| passed \| 4 journeys, 0 failed.* 1 skipped/,
+    )
     const [first] = part("journeys-1").journeys.done
     assert.match(first.title, /dated/, "the clock journey comes first")
     for (const picture of [
@@ -122,7 +148,7 @@ describe("lyro-e2e", { concurrency: 4 }, () => {
     assert.equal(status().status, "absent")
 
     const unknown = await run("", "nots")
-    assert.equal(unknown.code, 1)
+    assert.equal(unknown.code, 2)
     assert.match(unknown.output, /No feature is named nots. There are notes./)
   })
 
@@ -145,7 +171,7 @@ describe("lyro-e2e", { concurrency: 4 }, () => {
     const { code, output } = await createApp("both").run("wrong-field")
     assert.equal(code, 1)
     assert.match(output, /Screens \| failed \| 2 screens, 1 broken/)
-    assert.match(output, /Journeys \| passed \| 3 journeys/)
+    assert.match(output, /Journeys \| passed \| 4 journeys/)
   })
 
   test("wants screens, unless the project says it has none", async () => {
@@ -159,6 +185,9 @@ describe("lyro-e2e", { concurrency: 4 }, () => {
     assert.equal(missing.code, 1)
     assert.match(missing.output, /Screens \| failed/)
     assert.match(missing.output, /Journeys \| passed/)
+    const asked = await run("", "notes", "--screens")
+    assert.equal(asked.code, 1, asked.output)
+    assert.match(asked.output, /Screens \| failed/)
   })
 
   test("tries a clock journey again on empty data in CI", async () => {
@@ -185,8 +214,122 @@ describe("lyro-e2e", { concurrency: 4 }, () => {
     assert.equal(code, 0, output)
     assert.deepEqual(
       part("journeys-1").journeys.done.map(({ status }) => status),
-      ["flaky", "passed", "passed"],
+      ["flaky", "passed", "passed", "skipped"],
     )
+  })
+})
+
+const statusesOf = ({ journeys }) =>
+  Object.fromEntries(journeys.done.map(({ title, status }) => [title, status]))
+
+describe("the journeys of lyro-e2e", { concurrency: 4 }, () => {
+  test("that move the clock each start on the real date", async () => {
+    const { write, run, start, part } = createApp("dates")
+    write(`
+      test("one moves it and fails", clock, async () => {
+        await moveTo("2031-02-03")
+        throw new Error("It stays there")
+      })
+      test("another sees today", clock, async () => {
+        expect(await yearOfANote()).toBe(thisYear)
+      })
+      test("so do the others", async () => {
+        expect(await yearOfANote()).toBe(thisYear)
+      })
+    `)
+    const expected = {
+      "one moves it and fails": "failed",
+      "another sees today": "passed",
+      "so do the others": "passed",
+    }
+    await run("", "--journeys")
+    assert.deepEqual(statusesOf(part("journeys-1")), expected)
+    await start("", ["--journeys"], { CI: "1" }).ended
+    assert.deepEqual(statusesOf(part("journeys-1")), expected)
+  })
+
+  test("that fail stay failed unless they then pass", async () => {
+    const { app, write, start, part } = createApp("retries")
+    write(`
+      for (const name of ["one", "two"]) test(name, clock, () => expect(name).toBe("one"))
+      const failThenSkip = (name) => {
+        const tried = ${JSON.stringify(app)} + "/" + name
+        test.skip(existsSync(tried))
+        writeFileSync(tried, "")
+        throw new Error("The first try")
+      }
+      test("skipped later, with the clock", clock, () => failThenSkip("clock"))
+      test("skipped later", () => failThenSkip("other"))
+    `)
+    const { code } = await start("", ["--journeys"], { CI: "1" }).ended
+    assert.equal(code, 1)
+    assert.deepEqual(statusesOf(part("journeys-1")), {
+      one: "passed",
+      two: "failed",
+      "skipped later, with the clock": "failed",
+      "skipped later": "failed",
+    })
+  })
+
+  test("that were planned all have a result", async () => {
+    const { write, run, part } = createApp("planned")
+    write(`
+      test("there", () => {})
+      if (process.argv.includes("--list")) test("gone", () => {})
+    `)
+    const gone = await run("", "--journeys")
+    assert.equal(gone.code, 1, gone.output)
+    assert.match(gone.output, /It was planned, and did not run/)
+    assert.deepEqual(statusesOf(part("journeys-1")), {
+      there: "passed",
+      gone: "failed",
+    })
+
+    for (const [journeys, problem] of [
+      [`test.skip("later", () => {})`, /every one is skipped/],
+      [`api("")`, /call it inside a test or a fixture/],
+      [`test("a › b", () => {})`, /Playwright cannot be asked for “a › b”/],
+    ]) {
+      write(journeys)
+      const { code, output } = await run("", "--journeys")
+      assert.equal(code, 1, output)
+      assert.match(output, problem)
+      assert.match(output, /Journeys \| failed/)
+    }
+  })
+
+  test("are those of the folder that is named, and no other", async () => {
+    const { write, run, part } = createApp("names")
+    write(`test("asked", () => {})`, "notes.v2")
+    write(`test("not asked", () => {})`, "notesXv2")
+    write(`throw new Error("not loaded")`, "notes.v2x")
+    const { code, output } = await run("", "--journeys", "notes.v2")
+    assert.equal(code, 0, output)
+    assert.deepEqual(statusesOf(part("journeys-1")), { asked: "passed" })
+  })
+
+  test("have what E2E_ENV holds, which no report shows", async () => {
+    const { write, start, app } = createApp("credentials")
+    const env = {
+      E2E_ENV: "# The reader\nNOTES_PASSWORD='pa55word $(id)'\n",
+      GITHUB_ACTIONS: "true",
+    }
+    const passed = await start("", ["--journeys"], env).ended
+    assert.equal(passed.code, 0, passed.output)
+    assert.match(passed.output, /^::add-mask::pa55word \$\(id\)$/m)
+    assert.match(passed.output, /4 journeys, 0 failed.*second try \|/)
+
+    write(
+      `test("one tells it", () => { throw new Error("Not " + process.env.NOTES_PASSWORD) })`,
+    )
+    const { code } = await start("", ["--journeys"], env).ended
+    assert.equal(code, 1)
+    const told = readFileSync(
+      join(app, "e2e/.results/parts/journeys-1.json"),
+      "utf8",
+    )
+    assert.match(told, /Not \*\*\*/)
+    assert.doesNotMatch(told, /pa55word/)
   })
 })
 
@@ -215,11 +358,95 @@ describe("lyro-e2e puts the environment back", { concurrency: 4 }, () => {
         const { mode, status } = runtime()
         return mode === "development" && status === "running"
       })
-      assert.equal(child.exitCode, stop === "SIGKILL" ? null : 1)
+      assert.equal(child.exitCode, stop === "SIGKILL" ? null : stop ? 2 : 1)
       assert.equal(runtime().id, id)
       const [mine] = await notes(runtime)
       assert.equal(mine.title, "Mine")
     })
+
+  for (const keeps of [false, true])
+    test(`but leaves the development someone else ${keeps ? "started and stopped" : "starts"} during the run`, async () => {
+      const { app, write, worker, start, runtime, status } = createApp(
+        `someone-else-${keeps}`,
+      )
+      write(`
+        test("waits", async () => {
+          writeFileSync(${JSON.stringify(join(app, "waiting"))}, "")
+          while (!existsSync(${JSON.stringify(join(app, "go"))})) await sleep(100)
+        })
+      `)
+      const { ended } = start("", ["--journeys"])
+      await until(() => existsSync(join(app, "waiting")))
+      worker("up")
+      const { id } = runtime()
+      const body = JSON.stringify({ title: "Mine" })
+      await notes(runtime, { method: "POST", body })
+      if (keeps) worker("down", "--keep")
+      writeFileSync(join(app, "go"), "")
+      const { code, output } = await ended
+      assert.equal(code, 1, output)
+      assert.match(output, /App \| failed/)
+      assert.match(output, /it stays as it is now/)
+      if (keeps) {
+        assert.equal(status().kept.development, id)
+        worker("up")
+      }
+      assert.deepEqual([runtime().mode, runtime().id], ["development", id])
+      const [mine] = await notes(runtime)
+      assert.equal(mine.title, "Mine")
+    })
+
+  test("as it was in development, without what broke the journeys", async () => {
+    const { app, worker, run, start, runtime, part } = createApp("broken")
+    worker("up")
+    const { id } = runtime()
+    const isBack = () => {
+      assert.equal(runtime().status, "running")
+      assert.deepEqual([runtime().mode, runtime().id], ["development", id])
+    }
+    const broken = await run("app-down", "--journeys")
+    assert.equal(broken.code, 1, broken.output)
+    isBack()
+
+    const config = join(app, "worker.config.mjs")
+    const text = readFileSync(config, "utf8")
+    writeFileSync(config, text.replace("E2E_STATE", "STATE"))
+    const given = { E2E_ENV: "STATE=app-down" }
+    assert.equal((await start("", ["--journeys"], given).ended).code, 1)
+    isBack()
+
+    // The variable of the shell breaks the way back too.
+    const { code, output } = await start("", ["--journeys"], {
+      STATE: "app-down",
+    }).ended
+    assert.equal(code, 2, output)
+    assert.equal(part("journeys-1").finished, true)
+    assert.match(part("journeys-1").journeys.appFailure, /backend exited/)
+    assert.match(output, /App \| failed/)
+    const [, command] = /This brings it back:\n(.+)/.exec(output)
+    execFileSync("sh", ["-c", command], { stdio: "pipe" })
+    isBack()
+  })
+
+  test("as it was with fakes, on the real date", async () => {
+    const { app, write, worker, start, runtime } = createApp("date")
+    worker("up", "--fakes")
+    write(`
+      test("moves it, and waits", clock, async () => {
+        await moveTo("2031-02-03")
+        writeFileSync(${JSON.stringify(join(app, "moved"))}, "")
+        await sleep(30_000)
+      })
+    `)
+    const { child, ended } = start("", ["--journeys"])
+    await until(() => existsSync(join(app, "moved")))
+    child.kill("SIGINT")
+    assert.equal((await ended).code, 2)
+    assert.deepEqual([runtime().mode, runtime().status], ["fakes", "running"])
+    const body = JSON.stringify({ title: "Now" })
+    const { writtenOn } = await notes(runtime, { method: "POST", body })
+    assert.equal(writtenOn.slice(0, 4), String(new Date().getFullYear()))
+  })
 
   test("as it was with fakes, whose data it uses without a clock journey", async () => {
     const { app, worker, run, status } = createApp("fakes")

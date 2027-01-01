@@ -22,6 +22,7 @@
     "src/auth/**/*.test.tsx",
     "src/auth/test-setup.ts",
     "src/dev-login/**/*.test.ts",
-    "src/e2e/**/*.test.ts"
+    "src/e2e/**/*.test.ts",
+    "src/screens/**/*.test.ts"
   ]
 }

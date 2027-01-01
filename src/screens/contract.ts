@@ -5,6 +5,11 @@ type Json = Record<string, unknown>
 type Answer = { content?: Record<string, { schema?: Json }> }
 type Operation = { responses: Record<string, Answer | { $ref: string }> }
 
+interface Document {
+  paths: Record<string, Record<string, Partial<Operation>>>
+  components?: Json
+}
+
 /** What a mock answered, as the browser gets it. */
 export interface MockedAnswer {
   method: string
@@ -46,28 +51,31 @@ const toJsonSchema = (value: unknown): unknown => {
   return nullable === true ? { anyOf: [schema, { type: "null" }] } : schema
 }
 
+const escape = (text: string) => text.replace(/[.*+?^$()|[\]\\]/g, "\\$&")
+
 const pattern = (path: string) =>
-  new RegExp(
-    `^${path.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\{[^}]+\}/g, "[^/]+")}$`,
-  )
+  new RegExp(`^${escape(path).replace(/\{[^}]+\}/g, "[^/]+")}$`)
 
 const mediaType = (type: string) => type.split(";", 1)[0]!.trim().toLowerCase()
 
 const isJson = (type: string) => /^application\/(.+\+)?json$/.test(type)
 
-/** Whether an answer of this type fits a described one: `image/*` fits any picture, and JSON is JSON. */
-const fits = (type: string, described: string) =>
-  described === type ||
-  (isJson(type) && isJson(described)) ||
-  (described.endsWith("/*") &&
-    type.startsWith(described.replace("*/*", "").replace("*", "")))
+/** How many types a described one stands for, as `image/*` or `application/*+json` does. */
+const wildcards = (described: string) => described.split("*").length
 
-/** Checks a mocked answer against the backend's OpenAPI document. */
-export const createContract = (file: string): Contract => {
-  const document = JSON.parse(readFileSync(file, "utf8")) as {
-    paths: Record<string, Record<string, Operation>>
-    components: Json
-  }
+/** The described type that says most about this one: itself, or else the narrowest range. */
+const describedType = (type: string, described: string[]) =>
+  described
+    .filter((known) =>
+      new RegExp(
+        `^${escape(mediaType(known)).replaceAll("\\*", "[^/]+")}$`,
+      ).test(type),
+    )
+    .toSorted((a, b) => wildcards(a) - wildcards(b) || b.length - a.length)[0]
+
+/** The calls one OpenAPI document describes, each with the check of its answers. */
+const readOperations = (file: string) => {
+  const document = JSON.parse(readFileSync(file, "utf8")) as Document
   const ajv = new Ajv({
     strict: false,
     allErrors: true,
@@ -76,12 +84,8 @@ export const createContract = (file: string): Contract => {
   })
   ajv.addSchema({
     $id: "api",
-    components: toJsonSchema(document.components) as Json,
+    components: toJsonSchema(document.components ?? {}) as Json,
   })
-  const paths = Object.entries(document.paths)
-    .map(([path, operations]) => ({ path, operations, match: pattern(path) }))
-    // `/orders/new` wins over `/orders/{id}`.
-    .toSorted((a, b) => a.path.split("{").length - b.path.split("{").length)
   const validators = new Map<string, ValidateFunction>()
 
   const validator = (key: string, schema: Json) => {
@@ -140,34 +144,78 @@ export const createContract = (file: string): Contract => {
       )
   }
 
-  return ({ method, path, status, type, body }) => {
-    const found = paths.find(({ match }) => match.test(path))
-    const operation = found?.operations[method.toLowerCase()]
-    if (!found || !operation) return [`${method} ${path} is not in the API`]
-    const name = `${method} ${found.path}`
+  const check = (
+    name: string,
+    operation: Operation,
+    { status, type, body }: MockedAnswer,
+  ) => {
     const answer = describedAnswer(operation, status)
     // Any call can meet a server error, so the API does not have to describe one.
     if (!answer)
       return status >= 500 ? [] : [`${name} never answers ${status} in the API`]
     const described = Object.keys(answer.content ?? {})
     if (described.length === 0)
-      // Back ends give every refusal a body, and seldom describe it.
-      return body.length === 0 || status >= 400
+      return body.length === 0
         ? []
         : [`${name} answers ${status} without a body in the API`]
     const expected = `where the API describes ${described.join(", ")}`
     if (body.length === 0) return [`${name} answers nothing, ${expected}`]
     const given = mediaType(type ?? "")
-    const match = described.find((known) => fits(given, mediaType(known)))
+    const match = describedType(given, described)
     if (!match)
       return [
         `${name} answers ${given || "a body without a type"}, ${expected}`,
       ]
     const schema = answer.content?.[match]?.schema
     if (!schema || !isJson(given)) return []
-    return checkJson(`${name} ${status}`, schema, body).map(
+    return checkJson(`${name} ${status} ${match}`, schema, body).map(
       (detail) => `${name}${detail}`,
     )
+  }
+
+  return Object.entries(document.paths).flatMap(([path, methods]) =>
+    Object.entries(methods).flatMap(([method, operation]) => {
+      // A path also has words for all of its methods, such as `parameters`.
+      if (!operation.responses) return []
+      const name = `${method.toUpperCase()} ${path}`
+      return {
+        file,
+        name,
+        method: method.toUpperCase(),
+        path,
+        match: pattern(path),
+        check: (answer: MockedAnswer) =>
+          check(name, operation as Operation, answer),
+      }
+    }),
+  )
+}
+
+/** Checks a mocked answer against the OpenAPI documents of the back ends. */
+export const createContract = (files: string | string[]): Contract => {
+  const operations = [files]
+    .flat()
+    .flatMap(readOperations)
+    // `/orders/new` wins over `/orders/{id}`.
+    .toSorted((a, b) => a.path.split("{").length - b.path.split("{").length)
+  const places = new Map<string, string>()
+  for (const { file, name } of operations) {
+    const place = name.replace(/\{[^}]+\}/g, "{}")
+    const other = places.get(place)
+    if (other && other !== file)
+      throw new Error(
+        `${other} and ${file} both describe ${name}: keep it in one file of \`api.contract\``,
+      )
+    places.set(place, file)
+  }
+  return (answer) => {
+    const { method, path } = answer
+    const operation = operations.find(
+      (known) => known.method === method && known.match.test(path),
+    )
+    return operation
+      ? operation.check(answer)
+      : [`${method} ${path} is not in the API`]
   }
 }
 

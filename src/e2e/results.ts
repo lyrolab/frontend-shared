@@ -6,14 +6,19 @@ import {
   writeFileSync,
 } from "node:fs"
 import { basename, dirname, join } from "node:path"
+import { readJson } from "../dev-login/http.js"
 import { CHANGES } from "./context.js"
 
-/** One journey, or one screen that cannot be used. */
+/** One journey, planned or run. */
 export interface Journey {
+  /** `[<project>] › <file> › <groups and title>`: what Playwright knows it by. */
+  id: string
   feature: string
   title: string
   /** `<file>:<line>`, from `e2e`. */
   place: string
+  /** Whether it moves the date of the app: its tag is `@clock`. */
+  movesClock: boolean
   status: "passed" | "flaky" | "failed" | "skipped"
   error?: string
 }
@@ -28,6 +33,8 @@ export interface BrokenScreen {
 
 /** What one part of a run found. A nightly has several, each on its own machine. */
 export interface PartResult {
+  /** Whether it ran to its end, whatever it found. */
+  finished: boolean
   screens?: {
     skipped?: string
     count: number
@@ -38,6 +45,8 @@ export interface PartResult {
   journeys?: {
     /** Why the app was not there. */
     appFailure?: string
+    /** The `id` of each one it had to run, as soon as it knows them. */
+    planned: string[]
     done: Journey[]
     problems: string[]
     compared: boolean
@@ -54,10 +63,11 @@ export const writePart = (results: string, name: string, part: PartResult) => {
   )
 }
 
+/** Nothing for a part that is missing, or whose file was cut short. */
 const readPart = (results: string, name: string) => {
   const file = join(results, PARTS, `${name}.json`)
   return existsSync(file)
-    ? (JSON.parse(readFileSync(file, "utf8")) as PartResult)
+    ? (readJson(readFileSync(file, "utf8")) as Partial<PartResult> | undefined)
     : undefined
 }
 
@@ -102,11 +112,16 @@ export interface Summary {
     broken: BrokenScreen[]
     problems: string[]
   }
-  journeys: { status: Status; done: Journey[]; problems: string[] }
+  journeys: {
+    status: Status
+    note?: string
+    done: Journey[]
+    problems: string[]
+  }
   pictures: { status: Status; changes: PictureChange[] }
 }
 
-/** Puts the parts of a run together. A part that left nothing did not finish. */
+/** Puts the parts of a run together. Only what the parts prove passes. */
 export const summarize = (
   results: string,
   expected: { screens: boolean; journeys: number[] },
@@ -114,35 +129,57 @@ export const summarize = (
   const lost = (what: string) =>
     `${what} did not finish: the machine, the installation or the time limit stopped it.`
 
-  const { screens } = readPart(results, SCREENS_PART) ?? {}
+  const screensPart = readPart(results, SCREENS_PART)
+  const screens = screensPart?.finished ? screensPart.screens : undefined
   const screensProblems =
     screens?.problems ?? (expected.screens ? [lost("The screens")] : [])
   const broken = screens?.broken ?? []
 
-  const parts = expected.journeys.map((part) => ({
-    label: expected.journeys.length > 1 ? `Part ${part}` : "The app",
-    found: readPart(results, journeysPart(part))?.journeys,
-  }))
+  const parts = expected.journeys.map((part) => {
+    const label = expected.journeys.length > 1 ? `Part ${part}` : "The app"
+    const { finished, journeys } = readPart(results, journeysPart(part)) ?? {}
+    return { label, found: finished ? journeys : undefined }
+  })
+  const lostParts = parts.filter(({ found }) => !found)
   const appFailures = parts.flatMap(({ label, found }) => {
     if (!found) return [lost(label)]
     return found.appFailure ? [`${label}: ${found.appFailure}`] : []
   })
   const done = parts.flatMap(({ found }) => found?.done ?? [])
-  const problems = parts.flatMap(({ found }) => found?.problems ?? [])
-  if (parts.length > 0 && appFailures.length === 0 && done.length === 0)
-    problems.push("No journey ran.")
+  const problems = parts.flatMap(({ label, found }) => {
+    if (!found) return [`${label} did not say what its journeys came to.`]
+    const ids = new Set(found.done.map(({ id }) => id))
+    const unknown = found.planned.filter((id) => !ids.has(id))
+    return [
+      ...found.problems,
+      ...(found.appFailure ? [] : unknown.map((id) => `No result of ${id}.`)),
+    ]
+  })
+  const isTold = appFailures.length > 0 || problems.length > 0
+  if (
+    parts.length > 0 &&
+    !isTold &&
+    done.every(({ status }) => status === "skipped")
+  )
+    problems.push(
+      done.length > 0
+        ? "No journey ran: every one is skipped."
+        : "No journey ran.",
+    )
+  const empty = parts.filter(({ found }) => found?.planned.length === 0)
 
   const changes = listChanges(results)
   const journeysFailed =
     problems.length > 0 || done.some(({ status }) => status === "failed")
+  const ranAll = parts.length > 0 && appFailures.length === 0
   return {
     app: {
       status:
-        parts.length === 0
-          ? "skipped"
-          : appFailures.length > 0
-            ? "failed"
-            : "passed",
+        appFailures.length > 0
+          ? "failed"
+          : done.length > 0
+            ? "passed"
+            : "skipped",
       failures: appFailures,
     },
     screens: {
@@ -158,21 +195,25 @@ export const summarize = (
       problems: screensProblems,
     },
     journeys: {
-      status: journeysFailed
-        ? "failed"
-        : done.length > 0
-          ? "passed"
-          : "skipped",
+      status: journeysFailed ? "failed" : ranAll ? "passed" : "skipped",
+      ...(empty.length > 0 && {
+        note: `${empty.map(({ label }) => label).join(", ")} had none to run`,
+      }),
       done,
       problems,
     },
     pictures: {
+      // A journey that failed may not have reached its pictures.
       status:
         changes.length > 0
           ? "changed"
-          : parts.some(({ found }) => found?.compared && found.done.length > 0)
-            ? "passed"
-            : "skipped",
+          : lostParts.length > 0
+            ? "failed"
+            : ranAll &&
+                !journeysFailed &&
+                parts.every(({ found }) => found?.compared)
+              ? "passed"
+              : "skipped",
       changes,
     },
   }

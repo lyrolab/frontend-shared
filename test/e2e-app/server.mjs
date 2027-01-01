@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { dirname } from "node:path"
 
-const { PORT, DATA, MAIL, STATE } = process.env
+const { PORT, DATA, MAIL, STATE, NOTES_PASSWORD } = process.env
 if (STATE === "app-down") throw new Error("The notes cannot be opened")
 
 // One file per set of data, as a real app has one database.
@@ -19,6 +19,8 @@ const answer = (method, { pathname, searchParams }, body) => {
     ahead = body.now ? Date.parse(body.now) - Date.now() : 0
     return [200, {}]
   }
+  if (pathname === "/api/session")
+    return [body.password === NOTES_PASSWORD ? 200 : 401, {}]
   if (pathname !== "/api/notes") return [404, { title: "Not found" }]
   const book = searchParams.get("book") ?? ""
   if (method === "GET") return [200, books[book] ?? []]

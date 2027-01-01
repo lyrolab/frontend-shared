@@ -2,6 +2,16 @@ import { request as httpRequest, type IncomingHttpHeaders } from "node:http"
 import { request as httpsRequest } from "node:https"
 import type { LookupFunction } from "node:net"
 
+/** An error in the words of this package. `detail` is in those of a server, which can quote anything. */
+export class DevLoginError extends Error {
+  readonly safeMessage: string
+
+  constructor(message: string, detail?: string) {
+    super(detail ? `${message}: ${detail}` : message)
+    this.safeMessage = message
+  }
+}
+
 const LOOPBACK = [
   { address: "127.0.0.1", family: 4 },
   { address: "::1", family: 6 },
@@ -84,7 +94,9 @@ export const send = (
     )
     request.on("error", (error: NodeJS.ErrnoException) =>
       reject(
-        new Error(`${url.origin} does not answer (${error.code ?? "error"})`),
+        new DevLoginError(
+          `${url.origin} does not answer (${error.code ?? "error"})`,
+        ),
       ),
     )
     request.end(body?.toString())

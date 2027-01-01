@@ -19,8 +19,15 @@ export const readFakes = (): Runtime | undefined => {
     : undefined
 }
 
-/** The address of a service of `worker.config.mjs`, for a script; a page opens its `origin`. */
+/**
+ * The address of a service of `worker.config.mjs`, for a test or a fixture; a page opens its
+ * `origin`. Playwright loads the files of the journeys before the app runs.
+ */
 export const serviceOf = (name: string): { origin: string; url: string } => {
+  if (!process.env.TEST_WORKER_INDEX)
+    throw new Error(
+      `serviceOf("${name}") is called as the file loads, before the app runs: call it inside a test or a fixture`,
+    )
   const service = readFakes()?.services[name]
   if (!service)
     throw new Error(`No service named ${name} runs with \`worker up --fakes\``)

@@ -21,13 +21,17 @@ on:
         type: string
         default: .
       script:
-        description: The script of package.json that runs `lyro-e2e`. The accept command knows the files of `e2e` alone.
+        description: For a trial of this workflow, the script of package.json that runs `lyro-e2e`. The accept command knows the files of `e2e` alone.
         type: string
         default: e2e
       expected:
         description: For a trial of this workflow, the results that are right, such as {"journeys":"failed"}.
         type: string
         default: "{}"
+    secrets:
+      E2E_ENV:
+        description: The project's own credentials, as the lines of a .env file, for the app and the journeys.
+        required: false
 
 permissions:
   contents: read
@@ -65,10 +69,10 @@ jobs:
         run: pnpm install --frozen-lockfile
         working-directory: ${{ inputs.directory }}
       - name: Capture the screens
-        continue-on-error: true
         timeout-minutes: ${{ inputs.minutes }}
         working-directory: ${{ inputs.directory }}
-        run: pnpm "$SCRIPT" --screens --nightly
+        # 1 is a run that found failures, which the report tells.
+        run: pnpm "$SCRIPT" --screens --nightly || [ $? -eq 1 ]
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
@@ -78,7 +82,7 @@ jobs:
             !${{ env.RESULTS }}/screens
             !${{ env.RESULTS }}/pictures
           include-hidden-files: true
-          if-no-files-found: ignore
+          if-no-files-found: error
           # A run that is tried again has them already.
           overwrite: true
           retention-days: 1
@@ -97,11 +101,11 @@ jobs:
       - *node
       - *install
       - name: Run the journeys
-        continue-on-error: true
         timeout-minutes: ${{ inputs.minutes }}
         working-directory: ${{ inputs.directory }}
-        run: pnpm "$SCRIPT" --journeys --nightly --part "$PART"
+        run: pnpm "$SCRIPT" --journeys --nightly --part "$PART" || [ $? -eq 1 ]
         env:
+          E2E_ENV: ${{ secrets.E2E_ENV }}
           PART: ${{ matrix.part }}/${{ inputs.parts }}
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -109,7 +113,7 @@ jobs:
           name: ${{ inputs.script }}-part-${{ matrix.part }}
           path: *found
           include-hidden-files: true
-          if-no-files-found: ignore
+          if-no-files-found: error
           overwrite: true
           retention-days: 1
 
@@ -171,6 +175,7 @@ jobs:
     name: App
     needs: report
     if: ${{ needs.report.outputs.app != 'skipped' }}
+    permissions: {}
     runs-on: ${{ inputs.runner }}
     steps:
       - &verdict
@@ -186,6 +191,7 @@ jobs:
     name: Screens
     needs: report
     if: ${{ needs.report.outputs.screens != 'skipped' }}
+    permissions: {}
     runs-on: ${{ inputs.runner }}
     steps:
       - *verdict
@@ -194,6 +200,7 @@ jobs:
     name: Journeys
     needs: report
     if: ${{ needs.report.outputs.journeys != 'skipped' }}
+    permissions: {}
     runs-on: ${{ inputs.runner }}
     steps:
       - *verdict
@@ -202,6 +209,7 @@ jobs:
     name: Pictures
     needs: report
     if: ${{ needs.report.outputs.pictures != 'skipped' }}
+    permissions: {}
     runs-on: ${{ inputs.runner }}
     steps:
       - *verdict

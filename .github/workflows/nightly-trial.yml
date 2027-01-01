@@ -40,6 +40,10 @@ jobs:
       parts: ${{ matrix.parts || 1 }}
       minutes: 5
       expected: ${{ matrix.expected }}
+    secrets:
+      E2E_ENV: |
+        # The account of the example, which no project shares.
+        NOTES_PASSWORD="password-of-the-example"
 
   reports:
     name: Check the reports

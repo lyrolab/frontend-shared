@@ -7,7 +7,8 @@ const PATIENCE = 10_000
 
 export interface CommandOptions {
   cwd: string
-  env?: Record<string, string>
+  /** Added to those of this process; `undefined` takes one away. */
+  env?: Record<string, string | undefined>
   /** Stops the command, and everything it started, when it is aborted. */
   signal?: AbortSignal
   /** Keeps the output to itself. */
@@ -74,6 +75,10 @@ export const runCommand = async (
     for (const timer of timers) clearTimeout(timer)
   }
 }
+
+/** The end of what a command wrote, where it says why it failed. */
+export const lastLines = (text: string) =>
+  text.trim().split("\n").slice(-15).join("\n")
 
 /** A command the package in `folder` can run, as its own scripts would find it. */
 export const findCommand = (folder: string, name: string): string => {

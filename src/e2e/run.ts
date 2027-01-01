@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
+import { messageOf } from "../dev-login/http.js"
 import { acceptPictures } from "./accept.js"
 import { Interrupted } from "./command.js"
 import { RESULTS } from "./context.js"
-import { AppFailure, createEnvironment } from "./environment.js"
+import { takeCredentials } from "./credentials.js"
+import { createEnvironment } from "./environment.js"
 import { featuresWith, findFeatures } from "./features.js"
 import { runJourneys } from "./journeys.js"
 import { takeTurn } from "./lock.js"
@@ -38,6 +40,13 @@ pnpm e2e accept <run> [feature…]
 pnpm e2e report <folder> --parts <n>
   Puts the parts of a nightly together: writes report.md, pictures.html and results.txt there.
 `
+
+/** What the command ends with. */
+const PASSED = 0
+/** It ran to its end, and something failed. */
+const FAILED = 1
+/** It did not run to its end, or did not put the environment back. */
+const INCOMPLETE = 2
 
 const say = (text: string) => process.stdout.write(`${text}\n`)
 
@@ -81,96 +90,69 @@ const runFeatures = async (
     mkdirSync(results, { recursive: true })
     writeFileSync(join(results, ".gitignore"), "*\n")
 
-    const chooses = (names: string[]) =>
-      asked.length === 0 || asked.some((name) => names.includes(name))
-
     if (both || options.screens) {
-      const skipped =
+      const none = { count: 0, broken: [], problems: [] }
+      writePart(results, SCREENS_PART, { finished: false, screens: none })
+      const screens =
         settings.screens === false
-          ? "turned off in e2e/settings.ts"
-          : !chooses(withScreens)
-            ? `no screens.ts in ${asked.join(", ")}`
-            : undefined
-      const screens = skipped
-        ? { skipped, count: 0, broken: [], problems: [] }
-        : await runScreens(
-            e2e,
-            settings.frontend,
-            asked.filter((name) => withScreens.includes(name)),
-            results,
-            !!options.nightly,
-            signal,
-          )
-      writePart(results, SCREENS_PART, { screens })
+          ? { ...none, skipped: "turned off in e2e/settings.ts" }
+          : await runScreens(
+              e2e,
+              settings.frontend,
+              asked,
+              withScreens,
+              results,
+              !!options.nightly,
+              signal,
+            )
+      writePart(results, SCREENS_PART, { finished: true, screens })
     }
 
-    const wantsJourneys = (both || options.journeys) && chooses(withJourneys)
-    if (wantsJourneys) {
-      const journeys = await onFakes(
-        e2e,
-        options,
+    const chosen = asked.filter((name) => withJourneys.includes(name))
+    // A project without any journey fails, whatever it is asked.
+    const isOut =
+      asked.length > 0 && chosen.length === 0 && withJourneys.length > 0
+    if ((!both && !options.journeys) || isOut)
+      return { results, journeys: [], isBack: true }
+
+    const variables = takeCredentials()
+    const environment = createEnvironment(e2e, variables)
+    const compared = !!options.nightly
+    const name = journeysPart(part)
+    const write = (
+      finished: boolean,
+      journeys: NonNullable<PartResult["journeys"]>,
+    ) => writePart(results, name, { finished, journeys })
+    let isBack = true
+    try {
+      const found = await runJourneys({
+        environment,
+        playwright: createPlaywright(
+          e2e,
+          { results, compare: compared, frontend: settings.frontend },
+          variables,
+          signal,
+        ),
+        features: chosen,
+        shard,
+        fresh: !!options.fresh,
+        results,
+        part: name,
+        compared,
+        onPlan: (planned) =>
+          write(false, { planned, done: [], problems: [], compared }),
         signal,
-        (environment, fresh) =>
-          runJourneys({
-            environment,
-            playwright: createPlaywright(
-              e2e,
-              {
-                results,
-                compare: !!options.nightly,
-                frontend: settings.frontend,
-              },
-              signal,
-            ),
-            chosen: asked
-              .filter((name) => withJourneys.includes(name))
-              .map((name) => `features/${name}/journeys.spec.ts`),
-            shard,
-            fresh,
-            results,
-            part: journeysPart(part),
-            compared: !!options.nightly,
-            signal,
-          }),
-      )
-      writePart(results, journeysPart(part), { journeys })
+      })
+      write(true, found)
+    } finally {
+      await environment.putBack().catch((error: unknown) => {
+        isBack = false
+        process.stderr.write(`\n${messageOf(error)}\n`)
+      })
     }
-    return { results, journeys: wantsJourneys ? [part] : [] }
+    return { results, journeys: [part], isBack }
   } finally {
     giveTurn()
-  }
-}
-
-const notStarted = (appFailure: string, compared = false) => ({
-  appFailure,
-  done: [],
-  problems: [],
-  compared,
-})
-
-/** Lets a run use the environment, then puts it back as it was, whatever happened. */
-const onFakes = async (
-  e2e: string,
-  { fresh, nightly }: Options,
-  signal: AbortSignal,
-  run: (
-    environment: ReturnType<typeof createEnvironment>,
-    fresh: boolean,
-  ) => Promise<NonNullable<PartResult["journeys"]>>,
-) => {
-  try {
-    const environment = createEnvironment(e2e)
-    const before = await environment.check(signal)
-    const isReady = before.status === "running" && before.mode === "fakes"
-    try {
-      return await run(environment, fresh || !isReady)
-    } finally {
-      say("\nPutting the environment back as it was")
-      await environment.putBack(before)
-    }
-  } catch (error) {
-    if (error instanceof AppFailure) return notStarted(error.message, nightly)
-    throw error
   }
 }
 
@@ -206,19 +188,19 @@ const reportNightly = (folder: string, parts: number) => {
   say(report)
 }
 
-/** Does what the command line asks. Says whether it went well. */
-const main = async (signal: AbortSignal): Promise<boolean> => {
+/** Does what the command line asks. Gives the code to end with. */
+const main = async (signal: AbortSignal): Promise<number> => {
   const { values, positionals } = readOptions()
   const [first, ...rest] = positionals
   const cwd = process.cwd()
   if (values.help) {
     say(HELP)
-    return true
+    return PASSED
   }
   if (first === "report") {
     const parts = Number(values.parts ?? 1)
     reportNightly(resolve(cwd, rest[0] ?? RESULTS), parts)
-    return true
+    return PASSED
   }
   const features = findFeatures(cwd)
   if (!features) throw new Error(`No e2e/features in or above ${cwd}`)
@@ -231,9 +213,9 @@ const main = async (signal: AbortSignal): Promise<boolean> => {
         ? `Look at them, then commit:\n${accepted.join("\n")}`
         : "The run has no new picture of these features",
     )
-    return accepted.length > 0
+    return accepted.length > 0 ? PASSED : FAILED
   }
-  const { results, journeys } = await runFeatures(
+  const { results, journeys, isBack } = await runFeatures(
     features,
     positionals,
     values,
@@ -245,9 +227,12 @@ const main = async (signal: AbortSignal): Promise<boolean> => {
     const place = join(results, pictures)
     if (existsSync(place)) say(`Pictures: ${place}`)
   }
-  return [summary.app, summary.screens, summary.journeys].every(
-    ({ status }) => status !== "failed",
+  if (!isBack) return INCOMPLETE
+  return [summary.app, summary.screens, summary.journeys].some(
+    ({ status }) => status === "failed",
   )
+    ? FAILED
+    : PASSED
 }
 
 const stop = new AbortController()
@@ -258,12 +243,10 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
 for (const stream of [process.stdout, process.stderr])
   stream.on("error", () => {})
 
-const isDone = await main(stop.signal).catch((error: unknown) => {
-  if (error instanceof Interrupted) say("Interrupted")
-  else
-    process.stderr.write(
-      `${error instanceof Error ? error.message : String(error)}\n`,
-    )
-  return false
-})
-process.exit(isDone ? 0 : 1)
+process.exit(
+  await main(stop.signal).catch((error: unknown) => {
+    if (error instanceof Interrupted) say("Interrupted")
+    else process.stderr.write(`${messageOf(error)}\n`)
+    return INCOMPLETE
+  }),
+)

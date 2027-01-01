@@ -1,5 +1,11 @@
-import { hideFromErrors } from "./hook.js"
-import { isHttpAddress, isLoopback, messageOf, readJson, send } from "./http.js"
+import {
+  DevLoginError,
+  isHttpAddress,
+  isLoopback,
+  messageOf,
+  readJson,
+  send,
+} from "./http.js"
 import type { Account, Credentials, KeycloakAnswer } from "./types.js"
 
 const REALM = /^(.*)\/realms\/([^/]+)\/?$/
@@ -27,7 +33,7 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
 
   const signIn = async () => {
     if (!credentials)
-      throw new Error(
+      throw new DevLoginError(
         `${authority} is not on this machine: give the credentials of its administrator`,
       )
     const { text } = await send(
@@ -43,8 +49,7 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
     )
     const answer = readJson(text) as { access_token?: string } | undefined
     if (!answer?.access_token)
-      throw new Error(`Keycloak refused its administrator at ${server}`)
-    hideFromErrors(answer.access_token)
+      throw new DevLoginError(`Keycloak refused its administrator at ${server}`)
     return answer.access_token
   }
 
@@ -54,11 +59,13 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
     body?: unknown,
   ): Promise<KeycloakAnswer> => {
     if (!server || !realm)
-      throw new Error(`${authority} is not the address of a Keycloak realm`)
+      throw new DevLoginError(
+        `${authority} is not the address of a Keycloak realm`,
+      )
     const base = new URL(`${server}/admin/realms/${realm}`)
     const url = new URL(`${base.href}${path}`)
     if (!isLocal && !keepsAccounts(method.toUpperCase(), base.pathname, url))
-      throw new Error(
+      throw new DevLoginError(
         `Nothing is created or deleted at ${authority}, which is not on this machine: ${method} ${path}`,
       )
     const reply = await send(url.href, {
@@ -73,7 +80,10 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
     })
     if (reply.status >= 400)
       throw Object.assign(
-        new Error(`Keycloak: ${method} ${path}: ${reply.status} ${reply.text}`),
+        new DevLoginError(
+          `Keycloak: ${method} ${path}: ${reply.status}`,
+          reply.text,
+        ),
         { status: reply.status },
       )
     return { body: readJson(reply.text), location: reply.headers.location }
@@ -103,7 +113,7 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
       credentials: [{ type: "password", value: password, temporary: false }],
     })
     const id = location?.split("/").pop()
-    if (!id) throw new Error(`Keycloak did not create ${username}`)
+    if (!id) throw new DevLoginError(`Keycloak did not create ${username}`)
     return id
   }
 
@@ -121,7 +131,7 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
       if ((error as { status?: number }).status !== 409) throw error
     }
     const created = await findUser(username)
-    if (!created) throw new Error(`Keycloak did not create ${username}`)
+    if (!created) throw new DevLoginError(`Keycloak did not create ${username}`)
     return created
   }
 

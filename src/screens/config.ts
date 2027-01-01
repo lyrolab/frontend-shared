@@ -23,8 +23,8 @@ export interface ScreensOptions {
   api: {
     /** The path the app calls its API under. */
     prefix: string
-    /** The OpenAPI document its mocks must match. */
-    contract?: string
+    /** The OpenAPI document its mocks must match, or one for each back end. */
+    contract?: string | string[]
     /**
      * What an answer that does not match it does: `fail` the run, or only `report` it. An app with
      * an `e2e/features` folder fails by default, and any other reports.

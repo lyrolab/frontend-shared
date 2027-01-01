@@ -11,7 +11,10 @@ const folder = process.argv[2]
 const STATES = {
   e2e: {
     results: ["passed", "passed", "passed", "passed"],
-    report: [/2 screens, 0 broken/, /3 journeys, 0 failed/],
+    report: [
+      /2 screens, 0 broken/,
+      /4 journeys, 0 failed, 0 passed on the second try \|/,
+    ],
   },
   "e2e-screens-off": {
     results: ["passed", "skipped", "passed", "passed"],
@@ -36,9 +39,9 @@ const STATES = {
     files: ["changes/notes/empty.new.png"],
   },
   "e2e-journey-failed": {
-    results: ["passed", "passed", "failed", "passed"],
+    results: ["passed", "passed", "failed", "skipped"],
     report: [
-      /3 journeys, 1 failed/,
+      /4 journeys, 1 failed/,
       /\*\*notes\*\* journey “a note without words is refused”/,
       /`pnpm e2e notes`/,
     ],
@@ -75,7 +78,7 @@ test("the second part has the journey that failed", () => {
   assert.deepEqual([failed(1), failed(2)], [0, 1])
 })
 
-test("no file has the key of a paid service", () => {
+test("no file has the key of a paid service, or the password of the project's account", () => {
   const at = join(folder, "e2e-journey-failed-report")
   const files = readdirSync(at, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -86,6 +89,7 @@ test("no file has the key of a paid service", () => {
     const content = file.endsWith(".zip")
       ? execFileSync("unzip", ["-p", file], { maxBuffer: 2 ** 28 })
       : readFileSync(file)
-    assert.equal(content.includes("vendor-key-of-the-example"), false, file)
+    for (const secret of ["vendor-key", "password"])
+      assert.equal(content.includes(`${secret}-of-the-example`), false, file)
   }
 })

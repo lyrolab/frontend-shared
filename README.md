@@ -261,7 +261,7 @@ It reads the form from the page's HTML, so the identity server must not draw it 
 - A link on another site, such as a web chat, opens the page with its buttons. It signs nobody in, even with `?as=member`: the person presses a button there. Nor does a page the browser loads ahead. An address the person types or pastes does sign in at once, even one of another site that redirects to `/dev-login?as=member`.
 - That address is the one `worker up` gives when it is a local one, or else the one Vite prints. `devLogin({ origin })` names any other.
 - Every program on this machine counts as this machine, those in containers included. So does whatever stands in front of the dev server: it must not be reachable from another one. A request that comes from another machine by its `X-Forwarded-For` gets a 403.
-- Its answers are never cached, and it logs no token and no password. When a function of `e2e/session.ts` throws, the log and the caller get its name, the account and the first line of the error. Every token is masked there: those the plugin was issued, and what follows `Bearer` or stands in an authorization or cookie header. The later lines stay out, as Playwright's requests quote their headers in them: catch the error there to read it whole. A Playwright trace holds the session it used, as it holds every request.
+- Its answers are never cached, and it logs no token and no password. When a function of `e2e/session.ts` throws, the log and the caller get its name, the account, the class of the error and its HTTP status if it has one. Its message is shown only when this package wrote it, as any other can quote a token: catch the error there to read it whole. A Playwright trace holds the session it used, as it holds every request.
 
 These rules cover the plugin's own address, not the session once the browser has it. Tokens in storage belong to one address, port included, but **browsers share cookies between all ports of a host name**: with an app at `http://localhost:5173`, every other server on `localhost` receives its session cookie, and can replace it. Open an app that keeps its session in a cookie at a local name of its own, such as `http://my-app.localhost:5173`.
 
@@ -505,7 +505,7 @@ export default sectionsOf<"en" | "fr", "phone" | "desktop">()("today", {
 - `open` serves the scenario's data and may call the specs' helpers. `vitest` and `msw/node` are stood in for, so helpers load outside a test run. When helpers also render the app, map that module in `standIns` to one that calls `openInstead({ path })`: the helper then says which page it opens and stops there.
 - `act` brings the loaded page to its state. Name controls with `t`, so a scenario works in every language and breaks when a label goes away. `tap` presses the control with that name; `hold(locator)` is a long press, and `touch` says whether the viewport has one.
 - `translator` returns whatever the app names its labels with: the example is i18next, an app with typed messages looks its key up in them. Leave it out when no scenario calls `t`.
-- `api.contract` is checked as the page gets its answers: the path and method, the status (exact, then `4XX`, then `default`), the content type, and the body against its schema. An answer the document describes without content must be empty, unless it is a refusal. A status the document does not describe is a mismatch, save for a server error. `api.mismatch` says what a mismatch does, `"fail"` or `"report"`.
+- `api.contract` is checked as the page gets its answers: the path and method, the status (exact, then `4XX`, then `default`), and the body against the schema of its content type: that type, or else the narrowest range that covers it, such as `application/*+json`. An answer the document describes without content must be empty. A status the document does not describe is a mismatch, save for a server error. `api.mismatch` says what a mismatch does, `"fail"` or `"report"`. An app that calls two back ends gives a list of files: each call is checked against the one that has its path and method, and two files that describe the same call are an error.
 - `themes` says what the system asks for in each theme (`colorScheme`), and what an app with its own switch keeps in `storage` (local storage) to choose it. The first is the default: a scenario is captured in it alone unless it names others, and its name stays out of the picture's: `today.full.phone.en` and `today.full.phone.en.dark`.
 - `globals` in the config is what the app reads from `window` as it starts, such as a runtime configuration. The scenarios' own modules see it too.
 - `loadingSelector` in the config is a CSS selector for the app's loaders that say nothing of it to a screen reader. `aria-busy="true"` and a `progressbar` without a value always count, unless its animation comes to an end, or it sits still in a `status` or an `alert`: it is then the time a toast has left. Name it here if it is a loader in your app.
@@ -541,7 +541,7 @@ pnpm e2e accept <run> [notes]   # makes the new pictures of a nightly the refere
 pnpm e2e --help
 ```
 
-A project adds `@lyrolab/worker-env` 2.1 or later and `@playwright/test` beside this package, and:
+A project adds `@lyrolab/worker-env` 2.1 or later and `@playwright/test` 1.56 or later beside this package, and:
 
 ```jsonc
 // package.json
@@ -560,6 +560,8 @@ e2e/features/notes/
   journeys.spec.ts   its journeys
   pictures/          the references of the journeys' pictures, from the nightly
 ```
+
+The name of the folder is the name of the feature, and the commands take it whole, capitals included. It can be any name without a comma, save `accept` and `report`.
 
 The `README.md` tells an agent, or a person, what the code does not: how to **reach** the feature (address, account, data), its **traps**, what is **fake** here, and how to **check it for real**.
 
@@ -600,15 +602,20 @@ test(
 ```
 
 - **`picture(page, name, { mask, fullPage })`** saves what the page shows in `e2e/.results/pictures`. Only the nightly compares it with the reference in `pictures/`. A difference is reported and the journey goes on; every other expectation fails it.
-- **Tag `@clock` a journey that moves the app's clock**, and put the clock back at its end. These run first, one by one, on empty data, before the others share the app.
-- **A journey makes the data it needs**, such as an account of its own: others run beside it. In CI, one that fails is tried again, a `@clock` one on empty data, and is reported as such if it then passes. Only a failure leaves a trace.
-- **`serviceOf(name)`** gives the `origin` and `url` of a service of `worker.config.mjs`. Pages open addresses of the front end, the service named `frontend`.
+- **Tag `@clock` a journey that moves the app's clock**, and put the clock back at its end. These run first, each on an app started for it on empty data, with the real date. The others then share an app started after them.
+- **A journey makes the data it needs**, such as an account of its own: others run beside it. In CI, one that fails is tried again, and is reported as such if it then passes. Anything else after a failure, such as `test.skip`, leaves it failed. Only a failure leaves a trace.
+- **Every journey that was planned has a result.** One that did not run is a failure, and so is a run whose journeys are all skipped. A name cannot have a `›` or a line break, which Playwright's own lists of tests have no way to write.
+- **`serviceOf(name)`** gives the `origin` and `url` of a service of `worker.config.mjs`. Call it inside a test, a hook or a fixture: Playwright loads the file before the app runs, and a call beside the tests fails. Pages open addresses of the front end, the service named `frontend`.
 
-The screens and the journeys both run even if the first ones fail, and the command fails if either did, or if the app did not start. A changed picture alone does not fail it. `e2e/.results` holds the pictures, traces and logs of the last run, and ignores itself in git.
+The screens and the journeys both run even if the first ones fail, and the command ends with 1 if either did, or if the app did not start. It ends with 2 if it was stopped, or could not put the environment back. A changed picture alone does not fail it. `e2e/.results` holds the pictures, traces and logs of the last run, and ignores itself in git.
 
-**Your environment comes back as it was**: running, stopped with its data, or absent, whether the run passes, fails or is interrupted, even by `kill -9` or a closed terminal. The journeys use `worker up --fakes`, whose data is apart from the development data. Wait for the line that says the environment is back before you start another command on it. Only when every process of the run is killed at once does the environment stay on its fakes: `worker up` then brings the development back. It comes back with the variables of the shell that ran the command.
+**Your environment comes back as it was**: running, stopped with its data, or absent, whether the run passes, fails or is interrupted, even by `kill -9` or a closed terminal. The journeys use `worker up --fakes`, whose data is apart from the development data, which the command never removes. Wait for the line that says the environment is back before you start another command on it.
 
-**Each run starts on empty data**, so new migrations and seeds always apply. When the environment already runs with fakes, a run without a `@clock` journey uses it as it is, to be quick: add `--fresh` after a new migration.
+- It undoes only what it started. If someone else starts or switches the environment during the run, it stays as they left it, and the run fails as its app is gone.
+- It comes back without the variables of the run: those whose name starts with `E2E_`, and those of `E2E_ENV`. It has every other variable of the shell that ran the command.
+- If it cannot come back, for instance because another of these variables breaks it, the results are there all the same, and the command gives the line to run. When every process of the run is killed at once, nothing puts it back: `worker up` does.
+
+**Each run starts on empty data**, so new migrations and seeds always apply. A `@clock` journey empties the data of the fakes, yours included. When the environment already runs with fakes, a run without a `@clock` journey uses it as it is, to be quick: add `--fresh` after a new migration.
 
 `e2e/settings.ts` is for a project that differs:
 
@@ -623,7 +630,7 @@ const settings: E2eSettings = {
 export default settings
 ```
 
-Without `screens: false`, a project that has no screens fails.
+Without `screens: false`, a project that has no screens fails, whichever features it is asked for.
 
 ### Prettier (`prettier.config.mjs`)
 
@@ -667,6 +674,8 @@ permissions:
 jobs:
   nightly:
     uses: lyrolab/frontend-shared/.github/workflows/reusable-nightly.yml@<release tag>
+    secrets:
+      E2E_ENV: ${{ secrets.E2E_ENV }}
 ```
 
 Use the tag of the version the project installs, `v1.11.0` or later: the workflow runs the project's own `lyro-e2e`.
@@ -678,12 +687,27 @@ Use the tag of the version the project installs, `v1.11.0` or later: the workflo
 | `minutes`   | `30`            | How long the screens, and each part of the journeys, may take. |
 | `directory` | `.`             | Where the project's `package.json` is.                         |
 
-- **Four results**: App, Screens, Journeys and Pictures, each a job of its own. An app that does not start fails App, not Journeys. A changed or new picture fails Pictures alone. What did not run shows as skipped.
+- **Four results**: App, Screens, Journeys and Pictures, each a job of its own. An app that does not start fails App, not Journeys. A changed or new picture fails Pictures alone. What did not run shows as skipped, and so does Pictures when a journey failed, as it may not have reached its own. A part that was stopped, or left nothing, fails all it was there to prove.
 - **The report is on the run's page**: what failed by feature, the journeys that passed on the second try, the pictures that changed with a page that shows them old and new, and the commands to run a feature again and to accept the pictures. The traces, logs and pictures are kept 7 days.
 - **Accept pictures with `pnpm e2e accept <run>`**, then commit them. It needs GitHub's `gh`. The first nightly of a picture lists it as new.
 - **The app runs on the machine itself**, and the journeys' browser in the Playwright image of the project's version, so the references do not depend on a machine's fonts.
-- **No secret, no paid service.** The workflow takes no secret and only reads the repository, which can be private and of any owner. It installs with the project's `packageManager` (pnpm), `pnpm-lock.yaml`, and the Node.js version of `.nvmrc` or `package.json`.
+- **No paid service, and only the secret you give.** The workflow only reads the repository, which can be private and of any owner. It installs with the project's `packageManager` (pnpm), `pnpm-lock.yaml`, and the Node.js version of `.nvmrc` or `package.json`.
 - It runs on a schedule or by hand, and skips its jobs on any other event.
+
+### Credentials of the project
+
+A project whose journeys need something of its own, such as the account of a hosted pool, puts it in one secret of its repository, `E2E_ENV`, as the lines of a `.env` file:
+
+```
+POOL_URL=https://pool.example.test
+POOL_KEY="a key"
+```
+
+The app and the journeys find them as variables. The file of the nightly is the same with or without the secret: one that is absent or empty changes nothing.
+
+- Only the step that runs the app and the journeys has them: not the installation, the screens, the uploads or the report.
+- The lines are read as data, and no shell runs them. GitHub hides each value in the log, and the report shows `***` in its place.
+- **The trace of a journey that fails holds what the journey typed and sent**, and whoever can read the repository can download it. Give accounts made for tests, and no key of a paid service.
 
 ## Private names (GitHub Actions)
 

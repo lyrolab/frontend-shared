@@ -35,6 +35,7 @@ const quote = (text: string) => {
 const counts = ({ app, screens, journeys, pictures }: Summary) => {
   const failed = journeys.done.filter(({ status }) => status === "failed")
   const flaky = journeys.done.filter(({ status }) => status === "flaky")
+  const skipped = journeys.done.filter(({ status }) => status === "skipped")
   const added = pictures.changes.filter(({ isNew }) => isNew)
   return {
     App:
@@ -42,7 +43,7 @@ const counts = ({ app, screens, journeys, pictures }: Summary) => {
         ? "did not start, or stopped"
         : app.status === "passed"
           ? "started"
-          : "not needed",
+          : "not started",
     Screens:
       screens.status === "skipped"
         ? (screens.note ?? "not asked")
@@ -50,13 +51,27 @@ const counts = ({ app, screens, journeys, pictures }: Summary) => {
           ? "none captured"
           : `${plural(screens.count, "screen")}, ${screens.broken.length} broken`,
     Journeys:
-      journeys.status === "skipped"
-        ? "not run"
-        : `${plural(journeys.done.length, "journey")}, ${failed.length} failed, ${flaky.length} passed on the second try`,
+      journeys.done.length === 0
+        ? (journeys.note ?? "not run")
+        : [
+            plural(journeys.done.length, "journey"),
+            `${failed.length} failed`,
+            `${flaky.length} passed on the second try`,
+            ...(skipped.length > 0 ? [`${skipped.length} skipped`] : []),
+            ...(journeys.status === "skipped"
+              ? ["the others had no app"]
+              : journeys.note
+                ? [journeys.note]
+                : []),
+          ].join(", "),
     Pictures:
-      pictures.status === "skipped"
-        ? "not compared"
-        : `${pictures.changes.length - added.length} changed, ${added.length} new`,
+      pictures.status === "failed"
+        ? "not all known"
+        : pictures.status === "skipped"
+          ? journeys.status === "failed" || app.status === "failed"
+            ? "not all compared"
+            : "not compared"
+          : `${pictures.changes.length - added.length} changed, ${added.length} new`,
   }
 }
 

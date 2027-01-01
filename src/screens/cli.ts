@@ -170,7 +170,9 @@ const capture = async (
   )
   const themes = chosen("themes", values.themes, config.themes)
   const contract = config.api.contract
-    ? createContract(resolve(root, config.api.contract))
+    ? createContract(
+        [config.api.contract].flat().map((file) => resolve(root, file)),
+      )
     : null
   const earlier = earlierFolder ? readReport(earlierFolder) : null
 

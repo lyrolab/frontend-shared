@@ -3,18 +3,22 @@ import { join } from "node:path"
 import { readReport } from "../screens/compare.js"
 import { brokenShots } from "../screens/report.js"
 import { BROKEN } from "../screens/types.js"
-import { findCommand, runCommand } from "./command.js"
+import { findCommand, lastLines, runCommand } from "./command.js"
 import type { PartResult } from "./results.js"
 import { findFrontend } from "./settings.js"
 
 /** The pictures of broken screens, beside the whole set: a nightly keeps these alone. */
 const BROKEN_SCREENS = "broken-screens"
 
-/** Captures the screens of these features, or of the whole app. */
+/**
+ * Captures the screens of these features, or of the whole app. With features that have none, only
+ * checks that the app has some.
+ */
 export const runScreens = async (
   e2e: string,
   frontend: string,
-  features: string[],
+  asked: string[],
+  withScreens: string[],
   results: string,
   nightly: boolean,
   signal: AbortSignal,
@@ -27,6 +31,24 @@ export const runScreens = async (
     command = findCommand(root, "lyro-screens")
   } catch (error) {
     return { count: 0, broken: [], problems: [(error as Error).message] }
+  }
+  const features = asked.filter((name) => withScreens.includes(name))
+  if (asked.length > 0 && features.length === 0) {
+    const { code, output } =
+      withScreens.length > 0
+        ? { code: 0, output: "" }
+        : await runCommand([command, "--list"], {
+            cwd: root,
+            signal,
+            quiet: true,
+          })
+    return {
+      count: 0,
+      broken: [],
+      ...(code === 0
+        ? { skipped: `no screens.ts in ${asked.join(", ")}`, problems: [] }
+        : { problems: [lastLines(output)] }),
+    }
   }
   // The machine of a nightly is new, and has no browser.
   if (nightly && process.env.CI)
@@ -43,8 +65,7 @@ export const runScreens = async (
     { cwd: root, signal },
   )
   if (!existsSync(join(out, "report.json"))) {
-    const reason = output.trim().split("\n").slice(-15).join("\n")
-    return { count: 0, broken: [], problems: [reason] }
+    return { count: 0, broken: [], problems: [lastLines(output)] }
   }
   const { shots, unreadable } = readReport(out)
   const broken = brokenShots(shots).map(
