@@ -32,6 +32,14 @@
       "types": "./dist/dev-login/journeys.d.ts",
       "import": "./dist/dev-login/journeys.js"
     },
+    "./journeys": {
+      "types": "./dist/journeys/index.d.ts",
+      "default": "./dist/journeys/index.js"
+    },
+    "./journeys/config": {
+      "types": "./dist/journeys/config.d.ts",
+      "default": "./dist/journeys/config.js"
+    },
     "./eslint": {
       "types": "./src/eslint/index.d.ts",
       "import": "./src/eslint/index.js"
@@ -57,6 +65,7 @@
     "./guidelines": "./GUIDELINES.md"
   },
   "bin": {
+    "lyro-e2e": "./dist/e2e/bin.js",
     "lyro-screens": "./dist/screens/bin.js"
   },
   "scripts": {
@@ -73,6 +82,7 @@
     "prepare": "husky",
     "release": "semantic-release",
     "test:screens": "npm run build && node --test \"test/screens*.integration.js\"",
+    "test:e2e": "npm run build && node --test test/e2e.integration.js",
     "test:dev-login": "npm run build && node --test test/dev-login.integration.js"
   },
   "peerDependencies": {

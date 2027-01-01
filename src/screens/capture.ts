@@ -260,9 +260,11 @@ const captureShot = async (
     origin,
     prefix: config.api.prefix,
     contract,
+    strict: config.api.mismatch === "fail",
   })
   const base = {
     id: shot.id,
+    ...(shot.feature && { feature: shot.feature }),
     section: shot.section,
     scenario: shot.scenario,
     language: shot.language,

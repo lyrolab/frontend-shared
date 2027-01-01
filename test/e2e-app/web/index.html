@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Notes</title>
+    <style>
+      body {
+        margin: 2rem;
+        font: 1rem sans-serif;
+      }
+      time {
+        display: inline-block;
+        width: 8rem;
+      }
+      .changed {
+        color: white;
+        background: darkgreen;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Notes</h1>
+    <form>
+      <label>Note <input name="title" /></label>
+      <button>Add</button>
+    </form>
+    <p role="status"></p>
+    <ul></ul>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

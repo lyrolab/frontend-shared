@@ -1,3 +1,4 @@
+import { hideFromErrors } from "./hook.js"
 import { isHttpAddress, isLoopback, messageOf, readJson, send } from "./http.js"
 import type { Account, Credentials, KeycloakAnswer } from "./types.js"
 
@@ -43,6 +44,7 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
     const answer = readJson(text) as { access_token?: string } | undefined
     if (!answer?.access_token)
       throw new Error(`Keycloak refused its administrator at ${server}`)
+    hideFromErrors(answer.access_token)
     return answer.access_token
   }
 

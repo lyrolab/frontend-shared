@@ -1,3 +1,4 @@
+import { hideFromErrors } from "./hook.js"
 import { send } from "./http.js"
 import type { CookieSite, Credentials, Session } from "./types.js"
 
@@ -65,6 +66,8 @@ const isOver = (line: string) => {
 
 const nameOf = (line: string) => line.slice(0, line.indexOf("=")).trim()
 
+const valueOf = (line: string) => /=([^;]*)/.exec(line)?.[1]
+
 /** The `Set-Cookie` lines of every host met on the way, told apart by host name as browsers do. */
 const createJar = () => {
   const hosts = new Map<string, Map<string, string>>()
@@ -109,6 +112,7 @@ export const openCookieSession = async (
       ...(fields && { body: fields }),
     })
     jar.keep(url, reply.cookies)
+    hideFromErrors(...reply.cookies.map(valueOf))
 
     const isApp = new URL(url).origin === origin
     const isNew = reply.cookies.some((line) => !isOver(line))

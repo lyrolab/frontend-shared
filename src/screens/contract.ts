@@ -2,8 +2,17 @@ import { Ajv, type ValidateFunction } from "ajv"
 import { readFileSync } from "node:fs"
 
 type Json = Record<string, unknown>
-type Operation = {
-  responses: Record<string, { content?: Record<string, { schema: Json }> }>
+type Answer = { content?: Record<string, { schema?: Json }> }
+type Operation = { responses: Record<string, Answer | { $ref: string }> }
+
+/** What a mock answered, as the browser gets it. */
+export interface MockedAnswer {
+  method: string
+  path: string
+  status: number
+  /** The `Content-Type` header. */
+  type: string | null
+  body: Buffer
 }
 
 const isRecord = (value: unknown): value is Json =>
@@ -42,6 +51,17 @@ const pattern = (path: string) =>
     `^${path.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\{[^}]+\}/g, "[^/]+")}$`,
   )
 
+const mediaType = (type: string) => type.split(";", 1)[0]!.trim().toLowerCase()
+
+const isJson = (type: string) => /^application\/(.+\+)?json$/.test(type)
+
+/** Whether an answer of this type fits a described one: `image/*` fits any picture, and JSON is JSON. */
+const fits = (type: string, described: string) =>
+  described === type ||
+  (isJson(type) && isJson(described)) ||
+  (described.endsWith("/*") &&
+    type.startsWith(described.replace("*/*", "").replace("*", "")))
+
 /** Checks a mocked answer against the backend's OpenAPI document. */
 export const createContract = (file: string): Contract => {
   const document = JSON.parse(readFileSync(file, "utf8")) as {
@@ -78,15 +98,34 @@ export const createContract = (file: string): Contract => {
     return made
   }
 
-  return (method: string, path: string, status: number, body: unknown) => {
-    const found = paths.find(({ match }) => match.test(path))
-    const operation = found?.operations[method.toLowerCase()]
-    if (!found || !operation) return [`${method} ${path} is not in the API`]
-    const schema =
-      operation.responses[status]?.content?.["application/json"]?.schema
-    if (!schema) return []
-    const validate = validator(`${method} ${found.path} ${status}`, schema)
-    if (validate(body)) return []
+  const describedAnswer = (
+    { responses }: Operation,
+    status: number,
+  ): Answer | undefined => {
+    const answer =
+      responses[status] ??
+      responses[`${String(status)[0]}XX`] ??
+      responses.default
+    return answer && "$ref" in answer
+      ? (answer.$ref
+          .replace("#/", "")
+          .split("/")
+          .reduce<unknown>(
+            (found, key) => (found as Json)[key],
+            document,
+          ) as Answer)
+      : answer
+  }
+
+  const checkJson = (key: string, schema: Json, body: Buffer) => {
+    let value: unknown
+    try {
+      value = JSON.parse(body.toString("utf8"))
+    } catch (error) {
+      return [`: ${String(error)}`]
+    }
+    const validate = validator(key, schema)
+    if (validate(value)) return []
     const errors = validate.errors ?? []
     // A nullable value of the wrong shape also fails "null" and "either"; the shape says what is wrong.
     const precise = errors.filter(
@@ -97,14 +136,39 @@ export const createContract = (file: string): Contract => {
       .slice(0, 3)
       .map(
         ({ instancePath, message }) =>
-          `${method} ${found.path}${instancePath && ` at ${instancePath}`}: ${message}`,
+          `${instancePath && ` at ${instancePath}`}: ${message}`,
       )
+  }
+
+  return ({ method, path, status, type, body }) => {
+    const found = paths.find(({ match }) => match.test(path))
+    const operation = found?.operations[method.toLowerCase()]
+    if (!found || !operation) return [`${method} ${path} is not in the API`]
+    const name = `${method} ${found.path}`
+    const answer = describedAnswer(operation, status)
+    // Any call can meet a server error, so the API does not have to describe one.
+    if (!answer)
+      return status >= 500 ? [] : [`${name} never answers ${status} in the API`]
+    const described = Object.keys(answer.content ?? {})
+    if (described.length === 0)
+      // Back ends give every refusal a body, and seldom describe it.
+      return body.length === 0 || status >= 400
+        ? []
+        : [`${name} answers ${status} without a body in the API`]
+    const expected = `where the API describes ${described.join(", ")}`
+    if (body.length === 0) return [`${name} answers nothing, ${expected}`]
+    const given = mediaType(type ?? "")
+    const match = described.find((known) => fits(given, mediaType(known)))
+    if (!match)
+      return [
+        `${name} answers ${given || "a body without a type"}, ${expected}`,
+      ]
+    const schema = answer.content?.[match]?.schema
+    if (!schema || !isJson(given)) return []
+    return checkJson(`${name} ${status}`, schema, body).map(
+      (detail) => `${name}${detail}`,
+    )
   }
 }
 
-export type Contract = (
-  method: string,
-  path: string,
-  status: number,
-  body: unknown,
-) => string[]
+export type Contract = (answer: MockedAnswer) => string[]

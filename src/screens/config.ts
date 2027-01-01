@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { InlineConfig } from "vite"
+import { featuresWith, findFeatures } from "../e2e/features.js"
 import { DEFAULT_TOLERANCE, type Tolerance } from "./pixels.js"
 import type { Theme, Viewport } from "./types.js"
 
@@ -24,6 +25,11 @@ export interface ScreensOptions {
     prefix: string
     /** The OpenAPI document its mocks must match. */
     contract?: string
+    /**
+     * What an answer that does not match it does: `fail` the run, or only `report` it. An app with
+     * an `e2e/features` folder fails by default, and any other reports.
+     */
+    mismatch?: "fail" | "report"
   }
   /** The storage that signs someone in at `now`; see `oidcSession`. */
   session?: (now: string) => Record<string, string>
@@ -68,13 +74,24 @@ const DEFAULTS = {
 export const defineScreens = (options: ScreensOptions): ScreensOptions =>
   options
 
-export const resolveConfig = (root: string, options: ScreensOptions) => ({
-  ...DEFAULTS,
-  routes: () => tanstackRoutes(root),
-  ...options,
-  tolerance: { ...DEFAULT_TOLERANCE, ...options.tolerance },
-  root,
-})
+export const resolveConfig = (root: string, options: ScreensOptions) => {
+  const folder = findFeatures(root)
+  const features = {
+    folder,
+    names: featuresWith(folder, "screens.ts"),
+  }
+  const mismatch =
+    options.api.mismatch ?? (features.names.length > 0 ? "fail" : "report")
+  return {
+    ...DEFAULTS,
+    routes: () => tanstackRoutes(root),
+    ...options,
+    api: { ...options.api, mismatch },
+    tolerance: { ...DEFAULT_TOLERANCE, ...options.tolerance },
+    root,
+    features,
+  }
+}
 
 export type ScreensConfig = ReturnType<typeof resolveConfig>
 

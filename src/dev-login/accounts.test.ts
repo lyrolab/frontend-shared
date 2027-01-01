@@ -12,7 +12,7 @@ import {
   startIdentityServer,
   type IdentityServer,
 } from "../../test/dev-login-app/identityServer.js"
-import { runHook } from "./hook.js"
+import { hideFromErrors, runHook } from "./hook.js"
 import { isLocalKeycloak } from "./keycloak.js"
 import { newMember } from "./playwright.js"
 
@@ -449,7 +449,7 @@ describe("an error of the project", () => {
       }
     }`
 
-  it("is told without its text, in the log and in the answer, as it quotes a token", async () => {
+  it("is told by its first line, in the log and in the answer, without the token it quotes", async () => {
     const written: string[] = []
     const spies = [process.stdout, process.stderr].map((stream) =>
       vi.spyOn(stream, "write").mockImplementation((text) => {
@@ -469,7 +469,7 @@ describe("an error of the project", () => {
         answers.push(text)
         expect(status).toBe(500)
         expect(text).toContain(what)
-        expect(text).toContain("failed. Its error is not shown")
+        expect(text).toContain("failed: apiRequestContext.get: 404")
       }
       failWith("prepare")
       await expectFailure(dev.signIn("member"), "`prepare` of member")
@@ -504,6 +504,25 @@ describe("an error of the project", () => {
       expect(tokens.some((token) => error.includes(token))).toBe(true)
     for (const token of tokens) expect(told).not.toContain(token)
     expect(told).not.toMatch(/Bearer|no-such-page/)
+  })
+
+  it("is masked where its first line quotes a token", async () => {
+    hideFromErrors("issued-token", "issued-token-of-another")
+    const told = async (message: string) =>
+      runHook("`prepare` of member", () => {
+        throw new Error(message)
+      }).catch((error: unknown) => String(error))
+    for (const [message, shown] of [
+      ["No such page\nAuthorization: x", "No such page"],
+      ["Refused issued-token-of-another here", "Refused *** here"],
+      ["GET /me with bearer other.token", "GET /me with Bearer ***"],
+      ['{"Cookie":"session=other"} was refused', '{"Cookie: ***'],
+      ["authorization: Basic b3RoZXI=", "authorization: ***"],
+      ["Expired: eyJhbGciOi.eyJzdWIi.c2ln, sorry", "Expired: ***, sorry"],
+    ] as const)
+      expect(await told(message)).toBe(
+        `Error: \`prepare\` of member failed: ${shown}`,
+      )
   })
 
   it("is kept whole for the code that runs it", async () => {

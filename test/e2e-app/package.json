@@ -1,0 +1,25 @@
+{
+  "name": "notes-example",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.16.1",
+  "scripts": {
+    "pnpm:devPreinstall": "npm --prefix ../.. ci --ignore-scripts && npm --prefix ../.. run build",
+    "e2e": "lyro-e2e",
+    "e2e-screens-off": "E2E_STATE=screens-off lyro-e2e",
+    "e2e-picture-changed": "E2E_STATE=picture-changed lyro-e2e",
+    "e2e-picture-new": "E2E_STATE=picture-new lyro-e2e",
+    "e2e-journey-failed": "NOTES_MAIL_KEY=vendor-key-of-the-example E2E_STATE=journey-failed lyro-e2e",
+    "e2e-app-down": "E2E_STATE=app-down lyro-e2e"
+  },
+  "devDependencies": {
+    "@lyrolab/frontend-shared": "file:../..",
+    "@lyrolab/worker-env": "^2.1.0",
+    "@playwright/test": "1.64.1",
+    "msw": "^3.0.13",
+    "vite": "^8.4.5"
+  }
+}

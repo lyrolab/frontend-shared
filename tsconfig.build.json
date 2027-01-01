@@ -13,12 +13,15 @@
     "src/auth/**/*.ts",
     "src/auth/**/*.tsx",
     "src/dev-login/**/*.ts",
+    "src/e2e/**/*.ts",
+    "src/journeys/**/*.ts",
     "src/screens/**/*.ts"
   ],
   "exclude": [
     "src/auth/**/*.test.ts",
     "src/auth/**/*.test.tsx",
     "src/auth/test-setup.ts",
-    "src/dev-login/**/*.test.ts"
+    "src/dev-login/**/*.test.ts",
+    "src/e2e/**/*.test.ts"
   ]
 }

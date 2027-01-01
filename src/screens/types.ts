@@ -51,6 +51,8 @@ export interface ActContext {
 /** One screen in one state, ready to capture. */
 export interface Shot {
   id: string
+  /** The feature folder it comes from, if any. */
+  feature?: string
   section: string
   scenario: string
   language: string
@@ -67,7 +69,7 @@ export interface Shot {
 
 export type ShotPlan = Pick<
   Shot,
-  "id" | "section" | "scenario" | "language" | "viewport" | "theme"
+  "id" | "feature" | "section" | "scenario" | "language" | "viewport" | "theme"
 > & { prepare: () => Promise<Shot> }
 
 export type ProblemKind =
@@ -80,6 +82,7 @@ export type ProblemKind =
   | "missing-state"
   | "unmocked-call"
   | "wrong-mock"
+  | "broken-contract"
   | "outside-call"
   | "missing-file"
   | "still-busy"
@@ -95,6 +98,7 @@ export const BROKEN: ReadonlySet<ProblemKind> = new Set([
   "unexpected-error",
   "missing-state",
   "unmocked-call",
+  "broken-contract",
 ])
 
 export interface Problem {
@@ -104,6 +108,7 @@ export interface Problem {
 
 export interface Result {
   id: string
+  feature?: string
   section: string
   scenario: string
   language: string

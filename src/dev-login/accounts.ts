@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { isLocalKeycloak, keycloakAdmin } from "./keycloak.js"
 import { loanTime, MINUTE, startLoan, type Loan, type Taken } from "./loan.js"
-import { runHook } from "./hook.js"
+import { hideFromErrors, runHook } from "./hook.js"
 import { messageOf } from "./http.js"
 import { describeAccount, openSession } from "./openSession.js"
 import { completeAccount, type ResolvedSite } from "./sites.js"
@@ -26,6 +26,7 @@ const take = async ({ site }: ResolvedSite, like: string): Promise<Taken> => {
     const given = await runHook(`\`pool.borrow\` of ${like}`, () =>
       pool.borrow(like),
     )
+    hideFromErrors(given.password)
     const account = completeAccount(name, given, like)
     const giveBack = () =>
       runHook(`\`pool.giveBack\` of ${name}`, () => pool.giveBack(account))

@@ -1,3 +1,4 @@
+import { hideFromErrors } from "./hook.js"
 import { readJson, send } from "./http.js"
 import type { Credentials, OidcSite, Session } from "./types.js"
 
@@ -69,6 +70,7 @@ export const openOidcSession = async (
     throw new Error(
       `The identity server refused ${username} for the client ${clientId}: ${tokens.error_description ?? tokens.error ?? status}`,
     )
+  hideFromErrors(tokens.access_token, tokens.refresh_token, tokens.id_token)
   return {
     storage: {
       kind: storage,

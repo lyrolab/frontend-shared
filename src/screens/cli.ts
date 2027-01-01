@@ -1,8 +1,8 @@
 import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, relative, resolve } from "node:path"
-import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
+import { importDefault } from "../e2e/importDefault.js"
 import { buildApp } from "./build.js"
 import { captureAll, launchBrowser } from "./capture.js"
 import { compareWith, readReport } from "./compare.js"
@@ -31,6 +31,7 @@ contact sheet per section, index.html and report.json.
   name…              only the screens with one of these names: a section (today), a scenario
                      (today.full, add-menu) or a whole id (section.scenario.viewport.language,
                      then .theme when it is not the default one)
+  --features a,b     only the screens of these folders of e2e/features
   --out <dir>        where to write, instead of .screens/latest
   --compare <dir>    say which screens look different from the run in <dir>
   --languages en,fr  every screen in these languages, instead of the ones each scenario asks for
@@ -50,6 +51,7 @@ const readOptions = (args: string[]) =>
     allowPositionals: true,
     allowNegative: true,
     options: {
+      features: { type: "string" },
       out: { type: "string" },
       compare: { type: "string" },
       languages: { type: "string" },
@@ -65,20 +67,7 @@ const readOptions = (args: string[]) =>
 const readConfig = async (root: string) => {
   const file = join(root, "screens/screens.config.ts")
   if (!existsSync(file)) throw new Error(`No ${file}`)
-  // Node reads TypeScript in a package without a "type" all the same, and says so on every run.
-  const { emitWarning } = process
-  process.emitWarning = ((warning: string, ...rest: unknown[]) => {
-    const [options] = rest as [{ code?: string } | undefined]
-    if (options?.code !== "MODULE_TYPELESS_PACKAGE_JSON")
-      Reflect.apply(emitWarning, process, [warning, ...rest])
-  }) as typeof emitWarning
-  const { default: options } = (await import(pathToFileURL(file).href).finally(
-    () => {
-      process.emitWarning = emitWarning
-    },
-  )) as { default?: ScreensOptions }
-  if (!options) throw new Error(`${file} has no default export`)
-  return resolveConfig(root, options)
+  return resolveConfig(root, await importDefault<ScreensOptions>(file))
 }
 
 /** A name starts at the start of an id or after a dot: `full` finds today.full, not today.careful. */
@@ -174,6 +163,11 @@ const capture = async (
   const jobs = jobsOf(values.jobs)
   const languages = chosen("languages", values.languages, config.languages)
   const viewports = chosen("viewports", values.viewports, config.viewports)
+  const features = chosen(
+    "features",
+    values.features,
+    Object.fromEntries(config.features.names.map((name) => [name, true])),
+  )
   const themes = chosen("themes", values.themes, config.themes)
   const contract = config.api.contract
     ? createContract(resolve(root, config.api.contract))
@@ -181,7 +175,7 @@ const capture = async (
   const earlier = earlierFolder ? readReport(earlierFolder) : null
 
   // One after the other: a build keeps this process busy for longer than Vite lets a module load.
-  const scenarios = await loadScenarios(config)
+  const scenarios = await loadScenarios(config, features)
   cleanup.add(() => scenarios.close())
   const app = values.list ? null : await startApp(config, !values.build)
   if (app) cleanup.add(() => app.close())
@@ -213,8 +207,13 @@ const capture = async (
   const everyTheme =
     !themes || Object.keys(config.themes).every((name) => themes.includes(name))
   const whole =
-    positionals.length === 0 && !languages && !viewports && everyTheme
+    positionals.length === 0 &&
+    !features &&
+    !languages &&
+    !viewports &&
+    everyTheme
   const report = {
+    unreadable: scenarios.unreadable,
     shots,
     coverage: whole ? coverageOf(config, shots) : null,
     changes:
