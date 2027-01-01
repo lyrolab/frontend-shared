@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import { startAccountAction } from "./actions.js"
 import { createAuthCallbackHandler } from "./callback.js"
 
-const callbackUrl = "https://quest.example/auth/callback"
+const callbackUrl = "https://app.example/auth/callback"
 const newUser = (state: unknown) =>
   new User({
     userState: state,
@@ -13,7 +13,7 @@ const newUser = (state: unknown) =>
       sub: "test-subject",
       name: "Updated profile",
       iss: "https://identity.example",
-      aud: "quest-player",
+      aud: "example-player",
       exp: 2000000000,
       iat: 1000000000,
     },
