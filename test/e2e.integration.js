@@ -136,8 +136,12 @@ before(() => {
 })
 
 after(() => {
-  for (const app of apps)
-    execFileSync(join(app, "node_modules/.bin/worker"), ["down"], { cwd: app })
+  for (const app of apps) {
+    const [command] = globSync(
+      join(app, "node_modules/.bin/{real-,}worker"),
+    ).toSorted()
+    execFileSync(command, ["down"], { cwd: app })
+  }
   if (!process.env.KEEP_TMP) rmSync(folder, { recursive: true, force: true })
 })
 
@@ -534,18 +538,29 @@ describe("lyro-e2e cleans up", { concurrency: 4 }, () => {
       )
     })
 
-  test("and asks nothing of a `worker` that would remove everything", async () => {
-    const { app, run, replaceWorker } = createApp("old-worker")
-    const asked = join(app, "asked")
-    replaceWorker(`
-      if [ "$1" = status ]; then echo '{"status":"running","mode":"development"}'
-      else echo "$*" >> "${asked}"; fi
-    `)
-    const { code, output } = await run("", "--journeys")
-    assert.equal(code, 1, output)
-    assert.match(output, /comes with @lyrolab\/worker-env 2\.2/)
-    assert.equal(existsSync(asked), false)
-  })
+  for (const [version, kept, commands] of [
+    ["2.0", undefined, []],
+    ["2.1", {}, ["down --fakes"]],
+  ])
+    test(`and refuses a worker-env ${version}, which cannot remove the fakes alone`, async () => {
+      const { app, run, replaceWorker } = createApp(`worker-${version}`)
+      const asked = join(app, "asked")
+      writeFileSync(asked, "")
+      const status = { status: "running", mode: "development", kept }
+      replaceWorker(`
+        if [ "$1" = status ]; then echo '${JSON.stringify(status)}'; exit; fi
+        echo "$*" >> "${asked}"
+        echo "Unknown option --fakes" >&2
+        exit 1
+      `)
+      const { code, output } = await run("", "--journeys")
+      assert.equal(code, 1, output)
+      assert.match(output, /comes with @lyrolab\/worker-env 2\.2/)
+      assert.deepEqual(
+        readFileSync(asked, "utf8").split("\n").filter(Boolean),
+        commands,
+      )
+    })
 
   test("without the fakes whose date a journey moved", async () => {
     const { app, write, worker, start, status } = createApp("date")

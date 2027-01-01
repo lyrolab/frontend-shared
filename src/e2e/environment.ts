@@ -90,16 +90,19 @@ export const createEnvironment = (e2e: string, variables: string[]) => {
       // An older `worker down` removes everything, whatever it is asked.
       if (!now.kept) throw new AppFailure(TOO_OLD)
       if (before) expectOwn(now)
-      before ??= now
       const worker = async (...args: string[]) => {
         const { code, output } = await runCommand([command, ...args], {
           cwd: e2e,
           signal,
         })
-        if (code !== 0) throw new AppFailure(lastLines(output))
+        if (code !== 0)
+          throw new AppFailure(
+            output.includes("Unknown option") ? TOO_OLD : lastLines(output),
+          )
       }
+      if (fresh || isDated || !runsFakes(now)) await worker("down", "--fakes")
+      before ??= now
       try {
-        if (fresh || isDated || !runsFakes(now)) await worker("down", "--fakes")
         await worker("up", "--fakes")
         isDated = false
       } finally {
