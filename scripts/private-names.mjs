@@ -15,11 +15,13 @@ const isLower = (character) => /\p{Ll}/u.test(character)
 // A word is a run of letters, and a capital starts a new one: "FooWidget", "fooWidget" and
 // "FOOWidget" are two words each. Anything that is not a letter separates words.
 function isWordEdge(text, index) {
-  const before = text.charAt(index - 1)
-  const after = text.charAt(index)
+  // A character takes one or two UTF-16 units.
+  const before =
+    Array.from(text.slice(Math.max(0, index - 2), index)).at(-1) ?? ""
+  const [after = "", following = ""] = text.slice(index, index + 4)
   if (!isLetter(before) || !isLetter(after)) return true
   if (!isUpper(after)) return false
-  return isLower(before) || isLower(text.charAt(index + 1))
+  return isLower(before) || isLower(following)
 }
 
 const escapeForRegExp = (text) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")
@@ -37,7 +39,8 @@ export function containsName(text, names) {
     for (let match; (match = pattern.exec(text));) {
       const end = match.index + match[0].length
       if (isWordEdge(text, match.index) && isWordEdge(text, end)) return true
-      pattern.lastIndex = match.index + 1
+      const [firstCharacter] = match[0]
+      pattern.lastIndex = match.index + firstCharacter.length
     }
     return false
   })

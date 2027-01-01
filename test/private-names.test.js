@@ -49,6 +49,7 @@ function check({ names = NAMES, title = "feat: add a page", event } = {}) {
     [script, root],
     {
       encoding: "utf8",
+      timeout: 10_000,
       env: {
         PATH: process.env.PATH,
         GITHUB_EVENT_PATH: eventPath,
@@ -100,6 +101,27 @@ test("a name inside a longer word is not found", () => {
 
 test("a whole word is found after the same letters in a longer one", () => {
   assert.equal(containsName("zorblaxes of zorblax", ["zorblax"]), true)
+})
+
+test("a character of two UTF-16 units counts as one character", () => {
+  for (const [text, found] of [
+    ["🌿zorblax🌿", true],
+    ["𐐨zorblax", false],
+    ["zorblax𐐨", false],
+    ["𐐨Zorblax", true],
+    ["zorblax𐐀𐐨", true],
+    ["ZORBLAX𐐀𐐨", true],
+    ["ZORBLAX𐐀𐐀", false],
+  ]) {
+    assert.equal(containsName(text, ["zorblax"]), found, text)
+  }
+})
+
+test("the search ends after refusing a name that starts with an emoji", () => {
+  track("a.txt", "🌿Labss\n")
+  assert.equal(check({ names: "🌿Labs" }).status, 0)
+  track("a.txt", "🌿Labss 🌿Labs\n")
+  assert.equal(check({ names: "🌿Labs" }).status, 1)
 })
 
 test("names are taken literally, whatever the line ending", () => {

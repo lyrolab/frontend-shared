@@ -425,6 +425,7 @@ contain a slash, such as `owner/name`.
 
 ```yaml
 name: Private names
+run-name: Private names
 
 on:
   push:
@@ -448,7 +449,7 @@ jobs:
 - **The output never contains a name.** It gives the path and line of a match, or the number of the
   file when its path is what matches. To find file number 12, check out the searched commit
   (`refs/pull/<number>/merge` for a pull request) and run `git ls-files | sed -n 12p`.
-- **Nothing from the pull request runs.** Its files are read as text by the script on `main`.
+- **Nothing from the pull request runs.** Its files are read as UTF-8 text by the script on `main`.
 - **Without the secret, the check says so and passes.** GitHub gives no secret to pull requests from
   forks or Dependabot; the run on `main` checks them after the merge.
 
