@@ -85,6 +85,33 @@ export const completeCallback = (manager: UserManager) => createAuthCallbackHand
   },
 })
 `,
+  "src/journeys.spec.ts": `import { expect, signInAs, test } from "@lyrolab/frontend-shared/dev-login/journeys"
+
+test("a journey", async ({ page, newMember }) => {
+  const member = await newMember({ like: "admin" })
+  // @ts-expect-error: the fixture is typed, not \`any\`.
+  await newMember({ like: 1 })
+  await signInAs(page, member)
+  // @ts-expect-error: so is the page.
+  await page.noSuchMethod()
+  await expect(page.getByText(member.email)).toBeVisible()
+})
+`,
+  "src/devLogin.ts": `import { defineSession, devLogin, type Pool } from "@lyrolab/frontend-shared/dev-login"
+import type { Plugin } from "vite"
+
+export const plugin: Plugin = devLogin()
+export const pool: Pool = {
+  borrow: async (like) => ({ username: like, password: "secret" }),
+  giveBack: () => undefined,
+}
+export const session = defineSession({
+  authority: "https://identity.example/realms/example",
+  clientId: "consumer",
+  accounts: { member: { username: "member" } },
+  pool,
+})
+`,
 }
 
 const CONFIGS = {
@@ -229,6 +256,20 @@ test("auth subpath loads in a React 19 consumer", () => {
      }))`,
   ])
   assert.match(output.toString(), /\/realms\/example\/account\//)
+})
+
+test("no published type names a package the consumer does not have", () => {
+  const types = join(dir, "node_modules", presetName, "dist")
+  const files = readdirSync(types, { recursive: true }).filter((file) =>
+    file.endsWith(".d.ts"),
+  )
+  assert.ok(files.length > 0)
+  for (const file of files)
+    assert.doesNotMatch(
+      readFileSync(join(types, file), "utf8"),
+      /["']playwright(?:-core)?(?:\/[^"']*)?["']/,
+      file,
+    )
 })
 
 test("the screens command runs from its own bin", () => {

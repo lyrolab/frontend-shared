@@ -45,6 +45,9 @@ const sessionOf = ({ text }: Reply) => {
   return { key, user: JSON.parse(value) as { access_token: string } }
 }
 
+/** What the page's script ends with when the address names an account. */
+const SIGNS_IN_AT_ONCE = /^signIn\("/m
+
 const expectRefusal = (reply: Reply, status = 403) => {
   expect(reply.status).toBe(status)
   expect(reply.cookies).toEqual([])
@@ -55,9 +58,19 @@ describe("a request from the app's own address", () => {
   it("gets the page with its accounts", async () => {
     const page = await server.get("/dev-login")
     expect(page.status).toBe(200)
-    expect(page.text).toContain('href="/dev-login?as=member"')
-    expect(page.text).toContain('href="/dev-login?as=admin"')
-    expect(page.text).not.toContain("<script")
+    expect(page.text).toContain('value="member"')
+    expect(page.text).toContain('value="admin"')
+    expect(page.text).not.toMatch(SIGNS_IN_AT_ONCE)
+  })
+
+  it("is signed in at once when it names an account", async () => {
+    for (const headers of [
+      { "Sec-Fetch-Site": "none" },
+      { "Sec-Fetch-Site": "same-origin" },
+    ])
+      expect((await server.get("/dev-login?as=member", headers)).text).toMatch(
+        SIGNS_IN_AT_ONCE,
+      )
   })
 
   it("gets a new session each time", async () => {
@@ -76,7 +89,9 @@ describe("a request from the app's own address", () => {
 
   it("is told that an account does not exist", async () => {
     expectRefusal(await server.signIn("nobody"), 404)
-    const page = await server.get("/dev-login?as=%3Cscript%3Enobody")
+    const page = await server.get("/dev-login?as=%3Cscript%3Enobody", {
+      "Sec-Fetch-Site": "none",
+    })
     expect(page.status).toBe(404)
     expect(page.text).toContain("No account is named &#60;script&#62;nobody")
   })
@@ -140,11 +155,64 @@ describe("a request from another site", () => {
       }
   })
 
-  it("gets nothing by a link, a frame or a form either", async () => {
+  const link = {
+    "Sec-Fetch-Site": "cross-site",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "document",
+  }
+
+  it("gets the plain page by a link, whatever account the link names", async () => {
+    const before = identity.issued.length
+    for (const headers of [
+      link,
+      { ...link, "Sec-Fetch-Site": "same-site" },
+      // At an address the browser does not trust, it says nothing of who asks.
+      {},
+    ])
+      for (const as of ["member", "nobody"]) {
+        const page = await server.get(`/dev-login?as=${as}`, headers)
+        expect(page.status).toBe(200)
+        expect(page.text).toContain('value="member"')
+        expect(page.text).not.toMatch(SIGNS_IN_AT_ONCE)
+        expect(page.text).not.toContain("nobody")
+        expect(page.headers["cache-control"]).toBe("no-store")
+        expect(page.headers["x-frame-options"]).toBe("DENY")
+        expect(page.headers["cross-origin-opener-policy"]).toBe("same-origin")
+      }
+    expect(identity.issued).toHaveLength(before)
+  })
+
+  it("gets nothing by a link to anything else, or to another address", async () => {
+    for (const path of ["/session?as=member", "/members", "/session/"])
+      expectRefusal(await server.get(`/dev-login${path}`, link))
+    expectRefusal(await server.signIn("member", link))
+    expectRefusal(await server.post("/members", {}, link))
+    expectRefusal(await server.post("", {}, link))
+    expectRefusal(
+      await server.get("/dev-login", { ...link, Host: "rebound.test" }),
+    )
+    expectRefusal(
+      await server.get("/dev-login", { ...link, Origin: "http://other.test" }),
+    )
+  })
+
+  it("gets nothing by a frame, a script or an image", async () => {
     for (const site of ["same-site", "cross-site"])
-      expectRefusal(
-        await server.get("/dev-login?as=member", { "Sec-Fetch-Site": site }),
-      )
+      for (const headers of [
+        { "Sec-Fetch-Dest": "document" },
+        { "Sec-Fetch-Mode": "navigate" },
+        { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
+        { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "object" },
+        { "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "document" },
+        { "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script" },
+        { "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" },
+      ])
+        expectRefusal(
+          await server.get("/dev-login?as=member", {
+            ...(headers as Record<string, string>),
+            "Sec-Fetch-Site": site,
+          }),
+        )
     const page = await server.get("/dev-login", { "Sec-Fetch-Site": "none" })
     expect(page.status).toBe(200)
     expect(page.headers["x-frame-options"]).toBe("DENY")

@@ -3,6 +3,15 @@ import type { Account, Credentials, KeycloakAnswer } from "./types.js"
 
 const REALM = /^(.*)\/realms\/([^/]+)\/?$/
 
+/**
+ * Left on the accounts this package creates for a while, as the label of their password: Keycloak
+ * drops an attribute that the realm does not declare.
+ */
+const MARK = "dev-login until "
+
+/** What the dev server that created an account has to take it back itself. */
+const GRACE = 60_000
+
 const LOCAL_ADMIN: Credentials = { username: "admin", password: "admin" }
 
 /** Whether accounts may be created there: never in a Keycloak other people use. */
@@ -38,6 +47,7 @@ export const keycloakAdmin = (
     method: string,
     path: string,
     body?: unknown,
+    type = "application/json",
   ): Promise<KeycloakAnswer> => {
     if (!server || !realm)
       throw new Error(`${authority} is not the address of a Keycloak realm`)
@@ -45,9 +55,11 @@ export const keycloakAdmin = (
       method,
       headers: {
         Authorization: `Bearer ${await signIn()}`,
-        "Content-Type": "application/json",
+        "Content-Type": type,
       },
-      ...(body !== undefined && { body: JSON.stringify(body) }),
+      ...(body !== undefined && {
+        body: type === "text/plain" ? String(body) : JSON.stringify(body),
+      }),
     })
     if (reply.status >= 400)
       throw Object.assign(
@@ -63,28 +75,37 @@ export const keycloakAdmin = (
     return (body as { id: string }[])[0]?.id
   }
 
-  /** The id of the account, which is created when it does not exist. */
-  const ensureUser = async ({
+  /** The id of a new account. Fails when the name is taken. */
+  const createUser = async ({
     username,
     password,
     email = username,
     name = username,
   }: Credentials & Partial<Account>): Promise<string> => {
+    const { location } = await call("POST", "/users", {
+      username,
+      email,
+      emailVerified: true,
+      enabled: true,
+      // Keycloak refuses a password grant to an account whose profile is incomplete.
+      firstName: name,
+      lastName: "Test",
+      credentials: [{ type: "password", value: password, temporary: false }],
+    })
+    const id = location?.split("/").pop()
+    if (!id) throw new Error(`Keycloak did not create ${username}`)
+    return id
+  }
+
+  /** The id of the account, which is created when it does not exist. */
+  const ensureUser = async (
+    account: Credentials & Partial<Account>,
+  ): Promise<string> => {
+    const { username } = account
     const known = await findUser(username)
     if (known) return known
     try {
-      const { location } = await call("POST", "/users", {
-        username,
-        email,
-        emailVerified: true,
-        enabled: true,
-        // Keycloak refuses a password grant to an account whose profile is incomplete.
-        firstName: name,
-        lastName: "Test",
-        credentials: [{ type: "password", value: password, temporary: false }],
-      })
-      const id = location?.split("/").pop()
-      if (id) return id
+      return await createUser(account)
     } catch (error) {
       // Another checkout on this machine can create the same account at the same time.
       if ((error as { status?: number }).status !== 409) throw error
@@ -94,13 +115,49 @@ export const keycloakAdmin = (
     return created
   }
 
+  /** Deletes an account, unless it is gone already. */
+  const deleteUser = (id: string) =>
+    call("DELETE", `/users/${id}`).catch((error: { status?: number }) => {
+      if (error.status !== 404) throw error
+    })
+
+  const findPassword = async (id: string) => {
+    const { body } = await call("GET", `/users/${id}/credentials`)
+    return (body as { id: string; type: string; userLabel?: string }[]).find(
+      ({ type }) => type === "password",
+    )
+  }
+
   return {
     call,
+    createUser,
     ensureUser,
-    /** Deletes an account, unless it is gone already. */
-    deleteUser: (id: string) =>
-      call("DELETE", `/users/${id}`).catch((error: { status?: number }) => {
-        if (error.status !== 404) throw error
-      }),
+    deleteUser,
+    /** Marks an account as made by this package, for a time. */
+    markUntil: async (id: string, end: number) => {
+      const password = await findPassword(id)
+      if (!password) throw new Error("Keycloak kept no password to mark")
+      await call(
+        "PUT",
+        `/users/${id}/credentials/${password.id}/userLabel`,
+        `${MARK}${new Date(end).toISOString()}`,
+        "text/plain",
+      )
+    },
+    /** Deletes the accounts whose mark is over, among those whose username has `prefix`. */
+    deleteExpired: async (prefix: string, isKept: (id: string) => boolean) => {
+      const query = new URLSearchParams({ username: prefix, max: "1000" })
+      const { body } = await call("GET", `/users?${query}`)
+      for (const { id } of body as { id: string }[]) {
+        if (isKept(id)) continue
+        // Another dev server can delete it meanwhile.
+        const password = await findPassword(id).catch(() => undefined)
+        const label = password?.userLabel ?? ""
+        const end = label.startsWith(MARK)
+          ? Date.parse(label.slice(MARK.length))
+          : Number.NaN
+        if (end + GRACE < Date.now()) await deleteUser(id)
+      }
+    },
   }
 }

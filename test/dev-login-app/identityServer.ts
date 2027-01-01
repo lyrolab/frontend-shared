@@ -9,6 +9,8 @@ interface User {
   username: string
   email: string
   password: string
+  /** The label of its password. */
+  label?: string
 }
 
 const encode = (value: object) =>
@@ -18,6 +20,53 @@ const readText = async (request: IncomingMessage) => {
   let text = ""
   for await (const chunk of request) text += String(chunk)
   return text
+}
+
+/** The admin API of the realm's users. */
+const administer = (
+  users: Map<string, User>,
+  request: IncomingMessage,
+  url: URL,
+  text: string,
+): { status: number; body?: unknown; headers?: object } => {
+  if (request.headers.authorization !== "Bearer admin-token")
+    return { status: 401 }
+  const [, , , , , id, credentials] = url.pathname.split("/")
+  if (credentials) {
+    const user = users.get(id ?? "")
+    if (!user) return { status: 404 }
+    if (request.method === "GET")
+      return {
+        status: 200,
+        body: [{ id: "password", type: "password", userLabel: user.label }],
+      }
+    if (request.headers["content-type"] !== "text/plain") return { status: 415 }
+    user.label = text
+    return { status: 204 }
+  }
+  if (request.method === "GET") {
+    const name = url.searchParams.get("username") ?? ""
+    const isExact = url.searchParams.get("exact") === "true"
+    return {
+      status: 200,
+      body: [...users.values()].filter(({ username }) =>
+        isExact ? username === name : username.includes(name),
+      ),
+    }
+  }
+  if (request.method === "DELETE")
+    return { status: id && users.delete(id) ? 204 : 404 }
+  const {
+    username,
+    email,
+    credentials: [given],
+  } = JSON.parse(text) as User & { credentials: { value: string }[] }
+  if ([...users.values()].some((user) => user.username === username))
+    return { status: 409 }
+  const made = randomUUID()
+  const password = given?.value ?? ""
+  users.set(made, { id: made, username, email, password })
+  return { status: 201, headers: { Location: `${url.href}/${made}` } }
 }
 
 export const startIdentityServer = async () => {
@@ -78,26 +127,8 @@ export const startIdentityServer = async () => {
         return json(200, { access_token: "admin-token" })
 
       if (url.pathname.startsWith("/admin/realms/app/users")) {
-        if (request.headers.authorization !== "Bearer admin-token")
-          return json(401, {})
-        const id = url.pathname.split("/")[5]
-        if (request.method === "GET")
-          return json(
-            200,
-            [...users.values()].filter(
-              ({ username }) => username === url.searchParams.get("username"),
-            ),
-          )
-        if (request.method === "DELETE")
-          return json(id && users.delete(id) ? 204 : 404, "")
-        const { username, email, credentials } = JSON.parse(text) as User & {
-          credentials: { value: string }[]
-        }
-        if (findUser(username)) return json(409, {})
-        const made = randomUUID()
-        const password = credentials[0]?.value ?? ""
-        users.set(made, { id: made, username, email, password })
-        return json(201, {}, { Location: `${origin}${url.pathname}/${made}` })
+        const answer = administer(users, request, url, text)
+        return json(answer.status, answer.body ?? "", answer.headers)
       }
 
       if (called === "GET /realms/app/.well-known/openid-configuration")

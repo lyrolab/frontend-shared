@@ -72,6 +72,7 @@ export const startDevServer = async (
       send(`${origin}${path}`, { headers }),
     signIn: (as: string, headers?: Record<string, string>) =>
       post("/session", { as }, headers),
+    restart: () => vite.restart(),
     close: () => vite.close(),
   }
 }

@@ -187,11 +187,13 @@ The **only** place React Query and the API client are touched.
 - **Real stack, production build.** Run against the production build or image of the app with
   its real API and identity provider, started in CI (e.g. Docker Compose), not a dev server or
   mocked backend.
-- **Sign in once per account.** A `setup` project signs each account in through the real login
-  form and saves its `storageState`; spec projects depend on `setup` and reuse that state.
-- **On a dev server, sign in with one line.** An app with the `devLogin` plugin gives each test its
-  own session through `signInAs(page, "member")`, or its own account through `newMember()`, from
-  `@lyrolab/frontend-shared/dev-login`. Only the sign-in flow itself fills in the form.
+- **A new session for each test, in one line.** An app with the `devLogin` plugin signs in through
+  `signInAs(page, "member")`, or `newMember()` for an account of its own, from
+  `@lyrolab/frontend-shared/dev-login`. The dev server gives the session, and `at` opens it on the
+  production build. Only the sign-in flow itself fills in the form.
+- **Without the plugin, sign in once per account.** A `setup` project signs each account in through
+  the real login form and saves its `storageState`; spec projects depend on `setup` and reuse that
+  state.
 - **One account per parallel worker.** Pick the account from `testInfo.parallelIndex`, so workers
   never share data. `workers` never exceeds the size of the account pool.
 - **Isolated or read-only state.** A flow asserts and screenshots only state it created itself, or

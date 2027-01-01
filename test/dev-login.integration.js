@@ -69,7 +69,7 @@ before(async () => {
     build: { outDir: join(out, "dist") },
     preview: { port: 0, host: "127.0.0.1" },
   })
-  const { port } = dev.httpServer.address()
+  const { port, address, family } = dev.httpServer.address()
   const { port: builtPort } = built.httpServer.address()
   at = {
     web: `http://localhost:${port}`,
@@ -79,7 +79,10 @@ before(async () => {
     built: `http://built.localhost:${builtPort}`,
   }
   browser = await chromium.launch({
-    args: ["--host-resolver-rules=MAP rebound.test 127.0.0.1"],
+    // Where Vite listens: `localhost` is an IPv6 address on some machines.
+    args: [
+      `--host-resolver-rules=MAP rebound.test ${family === "IPv6" ? `[${address}]` : address}`,
+    ],
   })
 })
 
@@ -95,7 +98,7 @@ after(async () => {
 test("a person picks an account on the page, and signs out for good", async () => {
   const page = await newPage()
   await page.goto("/dev-login")
-  await page.getByRole("link", { name: "member" }).click()
+  await page.getByRole("button", { name: "member" }).click()
   assert.equal(await status(page), MEMBER)
   assert.equal(page.url(), `${at.web}/`)
   await press(page, "Sign out", "Signed out")
@@ -242,6 +245,34 @@ test("the built app answers /dev-login like any unknown address, and holds none 
   }
 })
 
+test("a link on another site opens the page, and signs in only once pressed there", async () => {
+  const page = await newPage()
+  const issued = identity.issued.length
+  const open = async (path) => {
+    const site = createHttpServer((_, response) => {
+      response.writeHead(200, { "Content-Type": "text/html" })
+      response.end(`<a href="${at.web}/dev-login${path}">In</a>`)
+    })
+    await page.goto(`http://chat.localhost:${await listen(site)}`)
+    await page.getByRole("link", { name: "In" }).click()
+    await page.getByRole("heading", { name: "Sign in as" }).waitFor()
+    site.closeAllConnections()
+    site.close()
+  }
+  await open("?as=admin")
+  await page.reload()
+  await page.getByRole("button", { name: "member" }).waitFor()
+  await page.waitForLoadState("networkidle")
+  assert.equal(await page.getByRole("status").textContent(), "")
+  assert.equal(
+    await page.evaluate(() => sessionStorage.length + localStorage.length),
+    0,
+  )
+  assert.equal(identity.issued.length, issued)
+  await page.getByRole("button", { name: "member" }).click()
+  assert.equal(await status(page), MEMBER)
+})
+
 test("another local site cannot obtain a session", async () => {
   open.site = createHttpServer((_, response) => {
     response.writeHead(200, { "Content-Type": "text/html" })
@@ -277,7 +308,7 @@ test("another local site cannot obtain a session", async () => {
     }, at.web)
     assert.deepEqual(new Set(read), new Set(["unreadable"]))
     await page.getByRole("link", { name: "In" }).click()
-    await page.getByText("does not open from another site").waitFor()
+    await page.getByRole("button", { name: "member" }).waitFor()
     await page.goto(at.web)
     assert.equal(await status(page), "Signed out")
     assert.equal(identity.issued.length, before)
@@ -319,6 +350,22 @@ test("an account made for one script is gone once released", async () => {
   await page.goto(at.account)
   assert.equal(await status(page), `Signed in as ${visitor.email}`)
   await visitor.release()
+})
+
+test("an account is still released after Vite restarted", async () => {
+  const partner = await newMember({ devServer: at.web })
+  const port = dev.httpServer.address().port
+  dev.config.server.port = port
+  await dev.restart()
+  assert.equal(dev.httpServer.address().port, port)
+  const page = await newPage()
+  await signInAs(page, partner)
+  await page.goto("/")
+  assert.equal(await status(page), `Signed in as ${partner.email}`)
+  await partner.release()
+  assert.ok(
+    ![...identity.users.values()].some(({ email }) => email === partner.email),
+  )
 })
 
 test("a journey uses both through Playwright's own test", async () => {

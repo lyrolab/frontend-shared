@@ -4,44 +4,55 @@ import { isLoopback } from "./http.js"
 const isThisMachine = (address = "") =>
   address === "::1" || /^(?:::ffff:)?127\./.test(address)
 
-/**
- * Why a request gets no answer, or `null` when it comes from one of the app's own addresses and
- * is addressed to it. A page of another site reaches this server too, under its own name when
- * that name points to this machine, so the address and the sender must both be exact.
- */
-export const findRefusal = (
-  request: IncomingMessage,
-  origins: string[],
-): string | null => {
-  if (!isThisMachine(request.socket.remoteAddress))
-    return "The dev sign-in answers only the machine it runs on."
+/** A request the dev sign-in answers. */
+export interface Accepted {
+  /** The app's address it was sent to. */
+  origin: string
+  /** Whether the app, or the person at the address bar, sent it. Otherwise it only gets to see the page. */
+  isOwn: boolean
+}
 
-  const host = request.headers.host ?? request.headers[":authority"]
-  const own = origins.find((origin) => new URL(origin).host === host)
-  if (!own) {
+/**
+ * Who sent a request, or why it gets no answer. A page of another site reaches this server too,
+ * under its own name when that name points to this machine, so the address and the sender must
+ * both be exact. Another site can only link to the page.
+ */
+export const examine = (
+  { socket, method, headers }: IncomingMessage,
+  isPage: boolean,
+  origins: string[],
+): Accepted | { refusal: string } => {
+  if (!isThisMachine(socket.remoteAddress))
+    return {
+      refusal: "The dev sign-in answers only the machine it runs on.",
+    }
+
+  const host = headers.host ?? headers[":authority"]
+  const origin = origins.find((own) => new URL(own).host === host)
+  if (!origin) {
     const isLocal =
       URL.canParse(`http://${String(host)}`) &&
       isLoopback(`http://${String(host)}`)
-    return isLocal && origins.length > 0
-      ? `The dev sign-in answers only at ${origins.join(" and ")}.`
-      : "The dev sign-in answers only at the app's own address."
+    return {
+      refusal:
+        isLocal && origins.length > 0
+          ? `The dev sign-in answers only at ${origins.join(" and ")}.`
+          : "The dev sign-in answers only at the app's own address.",
+    }
   }
 
-  const { origin } = request.headers
-  const isRead = request.method === "GET" || request.method === "HEAD"
-  const site = request.headers["sec-fetch-site"]
-  const isOwn =
-    (origin === own || (isRead && origin === undefined)) &&
-    (site === undefined ||
-      site === "same-origin" ||
-      (isRead && site === "none"))
-  return isOwn
-    ? null
-    : "The dev sign-in does not open from another site. Type or paste its address instead."
-}
+  const site = headers["sec-fetch-site"]
+  const isSameOrigin = site === undefined || site === "same-origin"
+  if (headers.origin === origin && isSameOrigin) return { origin, isOwn: true }
 
-/** The address a request that `findRefusal` accepts was sent to. */
-export const addressOf = (request: IncomingMessage, origins: string[]) => {
-  const host = request.headers.host ?? request.headers[":authority"]
-  return origins.find((origin) => new URL(origin).host === host) ?? ""
+  if (isPage && method === "GET" && headers.origin === undefined) {
+    if (site === "same-origin" || site === "none")
+      return { origin, isOwn: true }
+    const isOpenedInTab =
+      headers["sec-fetch-mode"] === "navigate" &&
+      headers["sec-fetch-dest"] === "document"
+    // Browsers leave `Sec-Fetch-Site` out at an address they do not trust, so nothing tells a link apart.
+    if (site === undefined || isOpenedInTab) return { origin, isOwn: false }
+  }
+  return { refusal: "The dev sign-in does not answer another site." }
 }

@@ -2,9 +2,9 @@ import { statSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { dirname, resolve } from "node:path"
 import type { Plugin, ViteDevServer } from "vite"
-import { createAccounts, type Accounts } from "./accounts.js"
+import { createAccounts, type Accounts, type Loans } from "./accounts.js"
 import { findUp, originOf } from "./address.js"
-import { addressOf, findRefusal } from "./guard.js"
+import { examine, type Accepted } from "./guard.js"
 import { readJson } from "./http.js"
 import { renderPage, type PageContent } from "./page.js"
 import { MEMBERS_PATH, SESSION_PATH, SIGN_IN_PATH } from "./paths.js"
@@ -14,9 +14,10 @@ import type { SessionDefinition } from "./types.js"
 const SESSION_FILE = "e2e/session.ts"
 const LONGEST_BODY = 10_000
 
+/** Kept out of the plugin, which Vite makes again when it restarts. */
+const loans: Loans = new Map()
+
 export interface DevLoginOptions {
-  /** The file that describes the app's accounts and session, from Vite's root: the nearest `e2e/session.ts` by default. */
-  session?: string
   /** The address a browser opens the dev server at, when something other than `worker up` stands in front of it. */
   origin?: string
 }
@@ -80,9 +81,9 @@ const stampOf = (files: string[]) =>
   files.map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs).join()
 
 /** Loads the session file when it is first needed, and again once it or a file it imports has changed. */
-const createLoader = (server: ViteDevServer, { session }: DevLoginOptions) => {
+const createLoader = (server: ViteDevServer) => {
   const { root, logger, mode, envDir } = server.config
-  const file = session ? resolve(root, session) : findUp(root, SESSION_FILE)
+  const file = findUp(root, SESSION_FILE)
   let files = file ? [file] : []
   let loaded: { key: string; served: Promise<Served> } | undefined
 
@@ -104,7 +105,7 @@ const createLoader = (server: ViteDevServer, { session }: DevLoginOptions) => {
     )
     return {
       sites,
-      accounts: createAccounts(sites, (message) => logger.warn(message)),
+      accounts: createAccounts(sites, loans, (message) => logger.warn(message)),
     }
   }
 
@@ -130,26 +131,31 @@ const serve = async (
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
+  path: string,
   { sites, accounts }: Served,
-  origin: string,
+  { origin, isOwn }: Accepted,
 ) => {
   const here = sites.filter((site) => site.origin === origin)
   const named = here.flatMap((site) => site.named)
 
+  const expectHere = (name: string, place: ResolvedSite) => {
+    if (place.origin !== origin)
+      throw new Refusal(
+        421,
+        `${name} signs in at ${place.origin}${SIGN_IN_PATH}`,
+        { at: place.origin },
+      )
+  }
+
   const find = (name: string) => {
     const found = accounts.find(name)
     if (!found) throw new Refusal(404, `No account is named ${name}`)
-    if (found.place.origin !== origin)
-      throw new Refusal(
-        421,
-        `${name} signs in at ${found.place.origin}${SIGN_IN_PATH}`,
-        { at: found.place.origin },
-      )
+    expectHere(name, found.place)
     return found
   }
 
   const showPage = () => {
-    const name = url.searchParams.get("as")
+    const name = isOwn ? url.searchParams.get("as") : null
     const content = {
       accounts: named,
       elsewhere: sites
@@ -172,8 +178,8 @@ const serve = async (
     }
     if (name === null) return show(200, {})
     try {
-      const { place } = find(name)
-      return show(200, { signIn: { name, home: place.site.home ?? "/" } })
+      find(name)
+      return show(200, { signIn: name })
     } catch (error) {
       if (!(error instanceof Refusal)) throw error
       return show(error.status, { message: error.message })
@@ -184,16 +190,29 @@ const serve = async (
     const { as: name } = await readBody(request)
     const { place, account } = find(String(name))
     const { storage, cookies } = await accounts.signIn(place, account)
-    answerJson(response, 200, { storage }, { "Set-Cookie": cookies })
+    answerJson(
+      response,
+      200,
+      { storage, home: place.site.home ?? "/" },
+      { "Set-Cookie": cookies },
+    )
   }
 
   const lend = async () => {
     const { like = named[0]?.name } = await readBody(request)
-    const { place, account } = find(String(like))
-    const lent = await accounts.lend(place, account.like)
-    // Whoever waited for it may have left.
-    if (response.destroyed) await accounts.giveBack(lent.name)
-    else answerJson(response, 200, lent)
+    if (typeof like !== "string")
+      throw new Refusal(400, "`like` names an account, or a kind of the pool")
+    const known = accounts.find(like)
+    const place =
+      known?.place ?? [...here, ...sites].find(({ site }) => site.pool)
+    if (!place) throw new Refusal(404, `No account is named ${like}`)
+    expectHere(like, place)
+    const lent = await accounts.lend(
+      place,
+      known?.account.like ?? like,
+      () => response.destroyed,
+    )
+    answerJson(response, 200, lent)
   }
 
   const giveBack = async () => {
@@ -208,7 +227,7 @@ const serve = async (
     [`POST ${MEMBERS_PATH}`]: lend,
     [`DELETE ${MEMBERS_PATH}`]: giveBack,
   }
-  const route = routes[`${request.method} ${url.pathname.replace(/\/$/, "")}`]
+  const route = routes[`${request.method} ${path}`]
   if (!route) throw new Refusal(404, "Not found")
   await route()
 }
@@ -222,7 +241,7 @@ export const devLogin = (options: DevLoginOptions = {}): Plugin => ({
   apply: "serve",
   enforce: "pre",
   configureServer(server) {
-    const load = createLoader(server, options)
+    const load = createLoader(server)
 
     const handle = async (
       request: IncomingMessage,
@@ -239,10 +258,11 @@ export const devLogin = (options: DevLoginOptions = {}): Plugin => ({
         served instanceof Error
           ? [main].filter((origin) => origin !== undefined)
           : [...new Set(served.sites.map(({ origin }) => origin))]
-      const refusal = findRefusal(request, origins)
-      if (refusal) throw new Refusal(403, refusal)
+      const path = url.pathname.replace(/\/$/, "")
+      const examined = examine(request, path === SIGN_IN_PATH, origins)
+      if ("refusal" in examined) throw new Refusal(403, examined.refusal)
       if (served instanceof Error) throw served
-      await serve(request, response, url, served, addressOf(request, origins))
+      await serve(request, response, url, path, served, examined)
     }
 
     server.middlewares.use((request, response, next) => {

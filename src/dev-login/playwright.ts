@@ -118,7 +118,7 @@ export const newMember = async ({
 }: {
   /** The address of the dev server. */
   devServer: string
-  /** The named account it resembles: the site's first one by default. */
+  /** The named account it resembles, or the kind to borrow from a pool: the site's first account by default. */
   like?: string
 }): Promise<Member> => {
   const asked = await askItsSite(devServer, MEMBERS_PATH, { like })

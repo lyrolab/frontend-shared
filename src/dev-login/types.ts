@@ -8,7 +8,7 @@ export interface Credentials {
 export interface Account extends Credentials {
   name: string
   email: string
-  /** The named account this one resembles: itself, unless `newMember` made or borrowed it. */
+  /** The named account this one resembles, or the kind a pool was asked for. A named account resembles itself. */
   like: string
 }
 
@@ -35,10 +35,11 @@ export interface KeycloakAnswer {
   location?: string
 }
 
-/** Accounts that exist already and are lent one at a time. */
+/** Accounts that exist already, which the project lends one at a time. */
 export interface Pool {
-  /** Resolves once an account is free. */
+  /** Resolves once an account is free. `like` is what `newMember` was given: a named account, or a kind only the pool knows. */
   borrow: (like: string) => Promise<Credentials & { email?: string }>
+  /** Runs once `cleanUp` succeeded, and again when it fails. */
   giveBack: (account: Account) => unknown
 }
 
@@ -57,11 +58,11 @@ interface CommonSite {
   home?: string
   /** Puts an account's data in the app. Runs for each account before its first session, so it must accept to run twice. */
   prepare?: (account: PreparedAccount) => unknown
-  /** Removes what `prepare` made for an account of `newMember`. */
+  /** Removes what `prepare` made for an account of `newMember`. Runs again when it fails, so it must accept to run twice. */
   cleanUp?: (account: PreparedAccount) => unknown
   /** Where `newMember` borrows. Without it, it creates an account in the local Keycloak. */
-  pool?: (Credentials & { email?: string; like?: string })[] | Pool
-  /** How long a borrowed or new account may be kept, in minutes: 10 by default. */
+  pool?: Pool
+  /** How long a borrowed or new account may be kept once it is prepared, in minutes: 10 by default. */
   loanMinutes?: number
   /** Keycloak's administrator: `admin` and `admin` by default. */
   keycloakAdmin?: Credentials
