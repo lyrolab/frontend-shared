@@ -555,7 +555,7 @@ import { checkAnswers } from "@lyrolab/frontend-shared/orval/contract"
 afterEach(checkAnswers(server)) // before `server.resetHandlers()`
 ```
 
-`checkAnswers(server, { contract, prefix })` takes another description, or a list of them, and another prefix than `/api`, with its origin if need be.
+`checkAnswers(server, { contract, prefix })` takes another description, or a list of them, and another prefix than `/api`, with its origin if need be. The preset and `checkAnswers` need the same `prefix`.
 
 #### Lint rules
 
@@ -600,7 +600,7 @@ pnpm lyro-orval exceptions  # writes lint-exceptions.json beside package.json, t
 }
 ```
 
-It counts the errors of each file under each rule. The linter accepts that many, no more. It refuses fewer too, and the same command then lowers the list. The command never adds an exception to a list it finds, and removes the file with the last one. One thing may take the place of another: in a file whose handlers were written by hand, the answers that stay once the handlers are generated.
+It counts the errors of each file under each rule. The linter accepts that many, no more. It refuses fewer too, and the same command then lowers the list. The command never adds an exception to a list it finds, and removes the file with the last one. One thing may take the place of another: an answer that stays in a file, that of a handler written by hand there that is now generated. A file never gets more exceptions than it had, so a handler that holds several answers is finished by hand.
 
 The script in `package.json` is what says that a project has started: commit it together with the first list. From then on, a commit without a list has no exception, and a new list fails. A project has one list, in the folder Oxlint runs in: the one of the front end's `package.json`. No other is read.
 
@@ -630,7 +630,7 @@ It lists every handler in one of three groups, with its line before the change:
 | Group                                                 | The handler…                                                                                                                                                                                             |
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Done`                                                | is generated, and its file writes no answer for it.                                                                                                                                                      |
-| `Generated, with an answer left to move to a fixture` | is generated, and its answer is still in the test: it lacks a field, or has no fixture.                                                                                                                  |
+| `Generated, with an answer left to move to a fixture` | is generated, and its answer is still in the test, or may be: it lacks a field, has no fixture, or is made elsewhere.                                                                                    |
 | `Left as they are`                                    | is as it was: an address held in a variable that is not made of constants only, or that no generated handler has, another status than the description's, headers, or a function that lets calls through. |
 
 Write the fixture an answer lacks, and run the script again: it moves the answer, and lists those that remain. Until then, [the list of lint exceptions](#lint-rules) holds the answers written in a handler: run `lyro-orval exceptions` before the script, and after. An answer that a variable holds is in this command's list only.

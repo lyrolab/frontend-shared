@@ -2,11 +2,12 @@ import type { SetupServer } from "msw/node"
 
 import { createContract } from "../screens/contract.js"
 import { findDescription } from "./description.js"
+import { describedPath } from "./prefix.js"
 
 export interface CheckAnswersOptions {
   /** The API's descriptions. Default: `openapi.json` in the back-end package. */
   contract?: string | string[]
-  /** What comes before the paths of the description, with the origin or without. Default: `/api`. */
+  /** The `prefix` of the Orval preset. Default: `/api`. */
   prefix?: string
 }
 
@@ -33,9 +34,11 @@ export const checkAnswers = (
     if (response.type === "error") return
     const { method } = request
     const { status } = response
-    const { origin, pathname } = new URL(request.url)
-    const address = prefix.includes("://") ? origin + pathname : pathname
-    if (!address.startsWith(`${prefix}/`)) return
+    const url = new URL(request.url)
+    const path = describedPath(prefix, url, (known) =>
+      check.describes(method, known),
+    )
+    if (path === undefined) return
     answers.push(
       response
         .clone()
@@ -43,11 +46,13 @@ export const checkAnswers = (
         .then((body) =>
           check({
             method,
-            path: address.slice(prefix.length),
+            path,
             status,
             type: response.headers.get("Content-Type"),
             body: Buffer.from(body),
-          }).map((mismatch) => `${method} ${pathname}, ${status}: ${mismatch}`),
+          }).map(
+            (mismatch) => `${method} ${url.pathname}, ${status}: ${mismatch}`,
+          ),
         ),
     )
   })

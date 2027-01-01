@@ -51,6 +51,17 @@ it("calls through the instance a file exports by default", () => {
   )
 })
 
+it("writes the addresses of the handlers the same with a slash after the prefix", () => {
+  write("packages/backend/openapi.json")
+  const file = write("packages/web/src/http.ts", "export default api")
+  const addressesOf = (prefix: string) =>
+    JSON.stringify(lyrolabOrval(file, { prefix })()).match(/"baseUrl":"[^"]*"/g)
+  expect(addressesOf("/custom/")).toEqual(['"baseUrl":"*/custom"'])
+  expect(addressesOf("https://api.test/v2/")).toEqual([
+    '"baseUrl":"https://api.test/v2"',
+  ])
+})
+
 it("says what to do when it cannot tell which description", () => {
   expect(() =>
     lyrolabOrval(write("packages/web/a.ts", "export default api"), {

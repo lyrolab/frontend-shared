@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
 
 import { findDescription } from "./description.js"
+import { addressStart } from "./prefix.js"
 
 type ClientBuilder = Extract<
   OutputOptions["client"],
@@ -16,7 +17,7 @@ export interface LyrolabOrvalOptions {
   output?: string
   /**
    * What comes before the paths of the description in the addresses the MSW handlers answer, with
-   * the origin or without. Default: `/api`.
+   * the origin or without. `checkAnswers` needs the same. Default: `/api`.
    */
   prefix?: string
   /** Orval's own options, over the preset's. */
@@ -117,7 +118,7 @@ export const lyrolabOrval =
             generators: [
               {
                 type: "msw",
-                baseUrl: prefix.includes("://") ? prefix : `*${prefix}`,
+                baseUrl: addressStart(prefix),
                 operationResponses: false,
                 delay: false,
               },

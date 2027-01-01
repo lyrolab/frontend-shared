@@ -208,15 +208,20 @@ export const createContract = (files: string | string[]): Contract => {
       )
     places.set(place, file)
   }
-  return (answer) => {
-    const { method, path } = answer
-    const operation = operations.find(
+  const find = (method: string, path: string) =>
+    operations.find(
       (known) => known.method === method && known.match.test(path),
     )
-    return operation
-      ? operation.check(answer)
-      : [`${method} ${path} is not in the API`]
-  }
+  const check = (answer: MockedAnswer) =>
+    find(answer.method, answer.path)?.check(answer) ?? [
+      `${answer.method} ${answer.path} is not in the API`,
+    ]
+  return Object.assign(check, {
+    describes: (method: string, path: string) =>
+      find(method, path) !== undefined,
+  })
 }
 
-export type Contract = (answer: MockedAnswer) => string[]
+export type Contract = ((answer: MockedAnswer) => string[]) & {
+  describes: (method: string, path: string) => boolean
+}

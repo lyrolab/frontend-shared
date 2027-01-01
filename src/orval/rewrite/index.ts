@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import ts from "typescript"
 
+import { lintAnswers } from "../oxlint.js"
 import { createAnswers, type Names } from "./answers.js"
 import { handlerFiles, readClient } from "./client.js"
 import { applyEdits, stands, unitAt, type Edit, type Unit } from "./edits.js"
@@ -51,6 +52,8 @@ interface Draft {
   file: string
   source: ts.SourceFile
   edits: Edit[]
+  /** The place of each handler that was generated before. */
+  generated: Edit[]
   handlers: Unit[]
   answers: Unit[]
   imports: Import[]
@@ -98,31 +101,39 @@ const writeDraft = (project: ReturnType<typeof openProject>, draft: Draft) => {
 }
 
 /** What became of a handler. */
-const report = ({ file, source }: Draft, handler: Unit): Report => {
+const report = (
+  { file, source }: Draft,
+  handler: Unit,
+  /** What the lint rule says of its answers. */
+  reports: { why: string }[],
+): Report => {
   const lineOf = ({ at }: Unit) =>
     source.getLineAndCharacterOfPosition(at).line + 1
   const left = handler.refused
     ? [handler]
     : [...new Set(handler.answers.filter((answer) => !stands(answer)))]
+  const reasons = left.map((unit) => ({
+    line: lineOf(unit),
+    why: unit.refused ?? "a handler that stays as it is shares this answer",
+  }))
+  if (reasons.length === 0)
+    for (const { why } of reports) reasons.push({ line: lineOf(handler), why })
   return {
     file,
     line: lineOf(handler),
     what: handler.what,
-    state: handler.refused ? "untouched" : left.length ? "answer" : "done",
-    reasons: left.map((unit) => ({
-      line: lineOf(unit),
-      why: unit.refused ?? "a handler that stays as it is shares this answer",
-    })),
+    state: handler.refused ? "untouched" : reasons.length ? "answer" : "done",
+    reasons,
   }
 }
 
 /** Rewrites handwritten MSW handlers as calls of the generated ones. It writes nothing itself. */
-export const rewrite = ({
+export const rewrite = async ({
   folder,
   files,
   client,
   fixtures: fixtureFolder,
-}: RewriteOptions): RewriteResult => {
+}: RewriteOptions): Promise<RewriteResult> => {
   const generated = existsSync(client) ? handlerFiles(client) : []
   if (generated.length === 0)
     throw new Error(`${client} holds no generated handler. Run orval first.`)
@@ -146,6 +157,7 @@ export const rewrite = ({
       file,
       source,
       edits: [],
+      generated: [],
       handlers: [],
       answers: [],
       imports: [],
@@ -172,7 +184,7 @@ export const rewrite = ({
       fixtures,
       units: draft.answers,
     })
-    rewriteHandlers({
+    draft.generated = rewriteHandlers({
       ...shared,
       calls,
       generated: generatedCalls,
@@ -238,16 +250,32 @@ export const rewrite = ({
   }
 
   const result: RewriteResult = { files: new Map(), found: [] }
-  for (const draft of drafts) {
+  const written = drafts.map((draft) =>
+    writeDraft(project, {
+      ...draft,
+      edits: [...draft.edits, ...draft.generated],
+    }),
+  )
+  const lint = await lintAnswers(
+    folder,
+    drafts.map(({ file }, index) => ({ file, text: written[index]!.text })),
+  )
+  for (const [index, draft] of drafts.entries()) {
     const { file, source, imports } = draft
-    const { text } = writeDraft(project, draft)
+    const { text, places } = written[index]!
     if (text !== source.text)
       result.files.set(file, project.withoutUnusedImports(file))
     for (const { file: from, unit } of imports) {
       const fixture = fixtures.written.get(from)
       if (fixture && stands(unit)) result.files.set(from, fixture)
     }
-    result.found.push(...draft.handlers.map((unit) => report(draft, unit)))
+    const own = places.filter(({ unit }) => draft.handlers.includes(unit))
+    for (const unit of draft.handlers) {
+      const reports = lint[index]!.filter(
+        ({ at }) => unitAt({ text, places: own }, at) === unit,
+      )
+      result.found.push(report(draft, unit, reports))
+    }
   }
   return result
 }

@@ -7,6 +7,7 @@ import { setupServer } from "msw/node"
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest"
 
 import { checkAnswers } from "./contract.js"
+import { addressStart } from "./prefix.js"
 import { networkFailure, respond, respondWith, withParams } from "./testing.js"
 
 const server = setupServer()
@@ -125,6 +126,28 @@ it("refuses the answers that no description gives", async () => {
   )
   await check()
 })
+
+it.each([
+  ["/api", "/tenant/api/notes/1"],
+  ["/api/", "/api/notes/1/"],
+  ["", "/tenant/notes/1"],
+  ["http://app.test/api/", "/api/notes/1"],
+])(
+  "checks with the prefix %j what a handler answers at %s",
+  async (prefix, path) => {
+    const check = checkAnswers(server, {
+      contract: describeApi("prefix.json", "/notes/{noteId}", "string"),
+      prefix,
+    })
+    server.use(
+      http.get(`${addressStart(prefix)}/notes/:noteId`, () =>
+        HttpResponse.json({ wrong: true }),
+      ),
+    )
+    await fetch(`http://app.test${path}`)
+    await expect(check()).rejects.toThrow("GET /notes/{noteId}: must be string")
+  },
+)
 
 it("leaves an answer that comes late out of the next test", async () => {
   const check = checkAnswers(server, {

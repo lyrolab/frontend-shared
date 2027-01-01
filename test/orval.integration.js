@@ -292,11 +292,27 @@ const unfinished = {
   ],
   "an answer of a helper": [
     `http.get(address, () => made())`,
-    /`made` makes the whole answer, and may write it/,
+    /it is made elsewhere, perhaps not from a fixture/,
+  ],
+  "a refusal of a helper, which the script cannot be sure of": [
+    `http.get(address, () => problem(404))`,
+    /it is made elsewhere, perhaps not from a fixture/,
   ],
   "an answer with another status": [
     `getNotesControllerFindMockHandler(respond(202, { id: "1" }))`,
-    /it goes with another status than the usual one/,
+    /Only a refusal .* may say its own/,
+  ],
+  "a list with another status": [
+    `getNotesControllerFindMockHandler(respond(202, [{ id: "1" }]))`,
+    /Only a refusal .* may say its own/,
+  ],
+  "a copy with another status": [
+    `getNotesControllerFindMockHandler(() => respond(202, structuredClone({ id: "1" }))())`,
+    /Only a refusal .* may say its own/,
+  ],
+  "a name with another status": [
+    `getNotesControllerFindMockHandler(respond(202, saved))`,
+    /it is made elsewhere, perhaps not from a fixture/,
   ],
 }
 
@@ -387,7 +403,9 @@ describe("lyro-orval rewrite", () => {
 import type { NoteDto } from "@/api/generated/model"
 import { getNotesControllerFindMockHandler } from "@/api/generated/notes/notes.msw"
 ${IMPORTS}const address = "*/api/v1/notes/:noteId"
+export const saved = { id: "1" }
 export const made = () => HttpResponse.json({ id: "1" } as NoteDto)
+export const problem = (status: number) => Response.json({ code: "no" }, { status })
 server.use(${handler})
 `,
       )
@@ -470,8 +488,8 @@ export const me = (overrides: Partial<MeDto> = {}): MeDto => ({
 
   test("counts a handler whose answer stays apart, and lists it again the next time", () => {
     const whole = Object.keys(left).length + 1
-    // And the page of notes above.
-    const parts = Object.keys(unfinished).length + 1
+    // And above, the page of notes and two refusals of a helper. The app has one made elsewhere.
+    const parts = Object.keys(unfinished).length + 4
     assert.match(output, new RegExp(`^Generated, .*: ${parts} of `, "m"))
     assert.match(output, new RegExp(`^Left .*: ${whole} of `, "m"))
     const again = lyroOrval("rewrite").output
@@ -557,15 +575,29 @@ describe("lyro-orval exceptions", () => {
     write("test/new.ts", old)
   })
 
-  test("holds the answers that stay when a file's handlers become generated ones", () => {
-    const answered = `import { getGetMeMockHandler } from "@/api/generated/me/me.msw"\n\nexport const handlers = [getGetMeMockHandler({ name: "Ada", locale: "en" }), getGetMeMockHandler({ name: "Lin", locale: "en" })]\n`
+  test("gives an answer the place of a handler that went, and no other", () => {
+    const answer = `getGetMeMockHandler({ name: "Ada", locale: "en" })`
+    const answered = `import { getGetMeMockHandler } from "@/api/generated/me/me.msw"\n\nexport const answer = ${answer}\n`
     rmSync(join(web, "test/new.ts"))
     write("test/moved.ts", answered)
-    assert.match(lyroOrval("exceptions").output, /holds 2 exceptions/)
+    assert.match(lyroOrval("exceptions").output, /holds 1 exceptions/)
     assert.equal(since().status, 0)
     succeed("oxlint")
+    const refuses = (text, reason) => {
+      git("checkout", "HEAD", "--", `web/${LIST}`)
+      write("test/moved.ts", text)
+      assert.match(lyroOrval("exceptions").output, reason)
+    }
+    refuses(
+      `${answered}export const more = ${answer}\n`,
+      /moved\.ts has 2 of lyrolab\/answers-from-fixtures, and may have 1/,
+    )
+    refuses(
+      `${old}${answered}`,
+      /moved\.ts has 1 of lyrolab\/answers-from-fixtures, and may have 0/,
+    )
     write("test/new.ts", answered)
-    assert.match(lyroOrval("exceptions").output, /new\.ts has 2 .* have 0/)
+    assert.match(lyroOrval("exceptions").output, /new\.ts has 1 .* have 0/)
     git("checkout", "HEAD", "--", ".")
     write("test/new.ts", old)
   })

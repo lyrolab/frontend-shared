@@ -3,9 +3,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 // The lint rules ship as they are: this is their path from src/ and from dist/.
-import { COUNTING, EXCEPTIONS_FILE } from "../../src/oxlint/exceptions.js"
+import { EXCEPTIONS_FILE } from "../../src/oxlint/exceptions.js"
 
-import { findCommand, runCommand } from "../e2e/command.js"
+import { runOxlint } from "./oxlint.js"
 
 /** How many reports of each rule each file keeps. */
 type Exceptions = Record<string, Record<string, number>>
@@ -34,9 +34,12 @@ const renamesSince = (folder: string, commit: string) =>
       }),
   )
 
+const HANDLERS = "no-handwritten-handlers"
+const ANSWERS = "answers-from-fixtures"
+
 /**
- * Refuses a count above the one a file had, under the name it had then. Each is used once. A file
- * that could write whole handlers may write answers instead: what `lyro-orval rewrite` leaves of them.
+ * Refuses a count above the one a file had, under the name it had then. Each is used once. An
+ * exception for a handler that went may hold an answer `lyro-orval rewrite` left of it.
  */
 const refuseGrowth = (
   folder: string,
@@ -45,15 +48,20 @@ const refuseGrowth = (
   after: Exceptions,
 ) => {
   const renames = renamesSince(folder, commit)
-  const grown = Object.entries(after).flatMap(([rule, counts]) => {
-    const left = { ...before[rule] }
-    if (rule === "answers-from-fixtures")
-      for (const file of Object.keys(before["no-handwritten-handlers"] ?? {}))
-        left[file] = Infinity
+  const left = structuredClone(before)
+  // Answers come last: they take what the handlers leave.
+  const rules = Object.entries(after).toSorted(
+    ([a], [b]) => Number(a === ANSWERS) - Number(b === ANSWERS),
+  )
+  const grown = rules.flatMap(([rule, counts]) => {
+    const allowances = (left[rule] ??= {})
+    if (rule === ANSWERS)
+      for (const [file, count] of Object.entries(left[HANDLERS] ?? {}))
+        allowances[file] = (allowances[file] ?? 0) + count
     return Object.entries(counts).flatMap(([file, count]) => {
-      const name = file in left ? file : (renames.get(file) ?? file)
-      const allowed = left[name] ?? 0
-      left[name] = 0
+      const name = file in allowances ? file : (renames.get(file) ?? file)
+      const allowed = allowances[name] ?? 0
+      allowances[name] = allowed - count
       return count > allowed
         ? [`- ${file} has ${count} of lyrolab/${rule}, and may have ${allowed}`]
         : []
@@ -64,15 +72,7 @@ const refuseGrowth = (
 }
 
 const countReports = async (folder: string): Promise<Exceptions> => {
-  const { code, stdout } = await runCommand(
-    [findCommand(folder, "oxlint"), "--format", "json"],
-    { cwd: folder, env: { [COUNTING]: "true" }, quiet: true },
-  )
-  if (!stdout.startsWith("{"))
-    throw new Error(`oxlint stopped with code ${code}:\n${stdout}`)
-  const { diagnostics } = JSON.parse(stdout) as {
-    diagnostics: { code?: string; filename: string }[]
-  }
+  const diagnostics = await runOxlint(folder)
   const counts: Exceptions = {}
   for (const { code: name, filename } of diagnostics) {
     const rule = /^lyrolab\((?!restricted-syntax)(.+)\)$/.exec(name ?? "")?.[1]

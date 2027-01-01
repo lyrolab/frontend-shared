@@ -35,7 +35,7 @@ const rewriteFiles = async (args: string[]) => {
   // TypeScript is slow to load, and only this command needs it.
   const { rewrite, writeFiles } = await import("./rewrite/index.js")
   const folder = process.cwd()
-  const { files, found } = rewrite({
+  const { files, found } = await rewrite({
     folder,
     ...(positionals.length && {
       files: positionals.map((file) => resolve(file)),

@@ -5,7 +5,7 @@ import type { createAnswers, Names } from "./answers.js"
 import type { Generated } from "./client.js"
 import type { Edit, Range, Unit } from "./edits.js"
 import { plainValue } from "./fixtures.js"
-import { leaveMade, readGiven, type findGenerated } from "./given.js"
+import { leaveMade, takesMade, type findGenerated } from "./given.js"
 import {
   isResponse,
   readOutcome,
@@ -93,8 +93,8 @@ const createRewriteFunction = ({
     )
       throw new Refused("it makes an answer before it returns it")
 
-    for (const { node, outcome } of outcomes)
-      if (outcome.kind === "made") leaveMade(node, unit)
+    const made = outcomes.find(({ outcome }) => outcome.kind === "made")
+    if (made) leaveMade(made.node, unit)
     if (outcomes.every(({ outcome }) => outcome.kind === "made"))
       return [`${helper("respondWith")}(`, rangeOf(fn), ")"]
 
@@ -152,8 +152,11 @@ const createRewriteFunction = ({
   }
 }
 
-/** Turns the handlers a file writes into calls of the generated ones. */
-export const rewriteHandlers = (options: Options) => {
+/**
+ * Turns the handlers a file writes into calls of the generated ones. Returns the place of those
+ * that are generated already.
+ */
+export const rewriteHandlers = (options: Options): Edit[] => {
   const { checker, calls, generated, handlers, names, edits, units } = options
   const rewriteFunction = createRewriteFunction(options)
   for (const call of calls) {
@@ -205,7 +208,7 @@ export const rewriteHandlers = (options: Options) => {
       unit.refused = error.message
     }
   }
-  for (const { call, handler } of generated) {
+  return generated.map(({ call, handler }) => {
     const unit: Unit = {
       at: call.getStart(),
       what: `${handler.method.toUpperCase()} ${handler.path}`,
@@ -214,6 +217,12 @@ export const rewriteHandlers = (options: Options) => {
     units.push(unit)
     const [given] = call.arguments
     const type = handler.type && checker.getTypeFromTypeNode(handler.type)
-    if (given) readGiven(checker, options.moveAnswer, given, type, unit)
-  }
+    if (given) options.moveAnswer(given, type, unit)
+    const made = findNodes(call, ts.isCallExpression).find((inner) =>
+      takesMade(checker, inner),
+    )
+    if (made) leaveMade(made, unit)
+    const [start, end] = rangeOf(call)
+    return { start, end, parts: [[start, end]], unit }
+  })
 }
