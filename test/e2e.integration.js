@@ -413,19 +413,14 @@ describe("the journeys of lyro-e2e, as Playwright and GitHub have them", () => {
 })
 
 describe("the nightly of lyro-e2e", { concurrency: 4 }, () => {
-  test("hides what E2E_ENV holds before a script of the project runs", () => {
+  test("hides what E2E_ENV holds before pnpm can run a script of the project", () => {
     const { app } = createApp("scripts")
-    const file = join(app, "package.json")
-    const manifest = JSON.parse(readFileSync(file, "utf8"))
-    Object.assign(manifest.scripts, {
-      pree2e: 'echo "The script has $E2E_ENV"',
-      e2e: "true",
-    })
-    writeFileSync(file, JSON.stringify(manifest))
+    const bin = join(app, "bin")
+    mkdirSync(bin)
+    writeFileSync(join(bin, "pnpm"), `#!/bin/sh\necho "pnpm has $E2E_ENV"`)
+    chmodSync(join(bin, "pnpm"), 0o755)
     const [, step] =
-      /name: Run the journeys\n[^]+?run: \|?\s*(pnpm [^]+?)\n {8}env:/.exec(
-        workflow,
-      )
+      /name: Run the journeys\n[^]+?run: \|\s*([^]+?)\n {8}env:/.exec(workflow)
     const { status, stdout, stderr } = spawnSync(
       "bash",
       ["-eo", "pipefail", "-c", step],
@@ -434,6 +429,7 @@ describe("the nightly of lyro-e2e", { concurrency: 4 }, () => {
         encoding: "utf8",
         env: {
           ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
           SCRIPT: "e2e",
           PART: "1/1",
           GITHUB_ACTIONS: "true",
@@ -442,7 +438,7 @@ describe("the nightly of lyro-e2e", { concurrency: 4 }, () => {
       },
     )
     assert.equal(status, 0, stderr)
-    const [before, after] = stdout.split("The script has NOTES_PASSWORD")
+    const [before, after] = stdout.split("pnpm has NOTES_PASSWORD")
     assert.ok(after, stdout)
     assert.match(before, /^::add-mask::notes-pa55word$/m)
   })

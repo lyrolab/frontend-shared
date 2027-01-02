@@ -106,9 +106,10 @@ jobs:
       - name: Run the journeys
         timeout-minutes: ${{ inputs.minutes }}
         working-directory: ${{ inputs.directory }}
-        # Hides the values of E2E_ENV before a script of the project, such as pree2e, can show them.
+        # Hides the values of E2E_ENV before pnpm starts: it may run scripts of the project first,
+        # such as pree2e, or the install ones when it finds package.json changed.
         run: |
-          pnpm exec lyro-e2e --mask
+          node_modules/.bin/lyro-e2e --mask
           pnpm "$SCRIPT" --journeys --nightly --part "$PART" || [ $? -eq 1 ]
         env:
           E2E_ENV: ${{ secrets.E2E_ENV }}
