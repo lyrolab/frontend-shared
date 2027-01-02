@@ -10,7 +10,7 @@ export { recommendedRules, typeCheckedRules } from "./rules.js"
 // layout hides this package's dependencies, so every plugin is passed as an absolute path.
 const pluginPath = (specifier) => fileURLToPath(import.meta.resolve(specifier))
 
-/** The `lyrolab` JS plugin: `lyrolab/restricted-syntax`, a port of `no-restricted-syntax`. */
+/** The `lyrolab` JS plugin: `restricted-syntax`, a port of `no-restricted-syntax`, and the rules of `orval`. */
 export const lyrolabPlugin = {
   name: "lyrolab",
   specifier: fileURLToPath(new URL("./plugin.js", import.meta.url)),
@@ -136,6 +136,46 @@ const i18nOverride = ({ ignoreWords = [], ignoreFiles = [] }) => ({
   },
 })
 
+const GENERATED_CLIENT = "src/api/generated"
+
+const orvalOverrides = (
+  {
+    http,
+    client = GENERATED_CLIENT,
+    oldClient = [],
+    fixtures = "fixtures",
+    folders = ["**"],
+  },
+  dataQueryDirs,
+) => {
+  const oldModules = [oldClient].flat()
+  const modules = [
+    client,
+    http ?? [],
+    "axios",
+    ...oldModules,
+    ...dataQueryDirs,
+  ].flat()
+  const fixtureFiles = `${fixtures}/**`
+  const answerRules = (options) => ({
+    "lyrolab/no-handwritten-handlers": ["error", options],
+    "lyrolab/answers-from-fixtures": ["error", options],
+  })
+  return [
+    {
+      files: ["**"],
+      rules: {
+        "lyrolab/no-mocked-client": ["error", { modules }],
+        ...(oldModules.length > 0 && {
+          "lyrolab/no-old-client": ["error", { modules: oldModules }],
+        }),
+      },
+    },
+    { files: folders, excludeFiles: [fixtureFiles], rules: answerRules({}) },
+    { files: [fixtureFiles], rules: answerRules({ exportsOnly: true }) },
+  ]
+}
+
 const storybookOverride = () => {
   const { rules } = storybook.configs["flat/recommended"].find((c) =>
     c.name?.endsWith(":stories-rules"),
@@ -180,6 +220,7 @@ export function lyrolabFrontend({
   ignores = [],
   i18n = false,
   storybook: storybookEnabled = false,
+  orval = false,
   overrides = [],
 } = {}) {
   const restrictions = [
@@ -205,6 +246,13 @@ export function lyrolabFrontend({
     })),
   ]
 
+  const orvalOptions = orval === true ? {} : orval
+  // Generated code, and the old client until it goes, answer to none of these rules.
+  const clients = orvalOptions && [
+    orvalOptions.client ?? GENERATED_CLIENT,
+    orvalOptions.oldClient ?? [],
+  ]
+
   return {
     plugins: ["typescript", "unicorn", "oxc", "react"],
     jsPlugins: [
@@ -221,6 +269,11 @@ export function lyrolabFrontend({
       "dist/**",
       "build/**",
       ".output/**",
+      ...(clients || [])
+        .flat()
+        .map((path) => path.replace(/^\.\//, ""))
+        .filter((path) => path.startsWith("src/"))
+        .map((path) => `${path}/**`),
       ...ignores,
     ],
     ...(typeChecked && { options: { typeAware: true } }),
@@ -274,6 +327,7 @@ export function lyrolabFrontend({
 
       ...(i18n ? [i18nOverride(i18n === true ? {} : i18n)] : []),
       ...(storybookEnabled ? [storybookOverride()] : []),
+      ...(orvalOptions ? orvalOverrides(orvalOptions, dataQueryDirs) : []),
       ...overrides,
     ],
   }

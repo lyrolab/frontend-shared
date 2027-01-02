@@ -1,3 +1,5 @@
+import { orvalRules } from "./orval-rules.js"
+
 /**
  * Oxlint JS plugin with the ESLint core rules Oxlint does not implement natively.
  * Rules use the ESLint rule API, so the plugin also loads in ESLint.
@@ -38,5 +40,5 @@ const restrictedSyntax = {
 
 export default {
   meta: { name: "lyrolab" },
-  rules: { "restricted-syntax": restrictedSyntax },
+  rules: { "restricted-syntax": restrictedSyntax, ...orvalRules },
 }

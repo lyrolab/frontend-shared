@@ -4,6 +4,20 @@ import type { RestrictedWrapperImport, I18nOptions } from "../eslint/index.js"
 
 export type { RestrictedWrapperImport, I18nOptions }
 
+/** Each module is a path from the front end's folder, such as `src/clients/old`, or a package. */
+export interface OrvalRulesOptions {
+  /** The file of the axios instance, which no test may replace. */
+  http?: string
+  /** The client Orval generates. Default: `src/api/generated`. */
+  client?: string | string[]
+  /** The client the project leaves. Nothing new may import it. */
+  oldClient?: string | string[]
+  /** The folder of fake data, the one place that writes an answer. Default: `fixtures`. */
+  fixtures?: string
+  /** Globs of the files under the rules about answers, while a project turns them on. Default: every file. */
+  folders?: string[]
+}
+
 export interface LyrolabFrontendOxlintOptions {
   /**
    * Dirs where React Query hooks may be imported. These dirs are also treated as
@@ -22,6 +36,8 @@ export interface LyrolabFrontendOxlintOptions {
   i18n?: boolean | I18nOptions
   /** Storybook recommended rules for `*.stories.{ts,tsx}`. Default: false. */
   storybook?: boolean
+  /** One generated client and one cast of fake data: the rules for an app on Orval. Default: false. */
+  orval?: boolean | OrvalRulesOptions
   /** Extra overrides appended after the preset's. Later overrides win. */
   overrides?: OxlintOverride[]
 }

@@ -24,6 +24,7 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run test:pnpm
+      - run: npm run test:orval
       - run: npx playwright install --with-deps chromium
       - run: npm run test:dev-login
       - run: npm run test:e2e

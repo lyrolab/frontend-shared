@@ -15,6 +15,7 @@
     "src/dev-login/**/*.ts",
     "src/e2e/**/*.ts",
     "src/journeys/**/*.ts",
+    "src/orval/**/*.ts",
     "src/screens/**/*.ts"
   ],
   "exclude": [
@@ -23,6 +24,7 @@
     "src/auth/test-setup.ts",
     "src/dev-login/**/*.test.ts",
     "src/e2e/**/*.test.ts",
+    "src/orval/**/*.test.ts",
     "src/screens/**/*.test.ts"
   ]
 }
