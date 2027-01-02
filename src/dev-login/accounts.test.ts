@@ -14,7 +14,6 @@ import {
 } from "../../test/dev-login-app/identityServer.js"
 import { runHook } from "./hook.js"
 import { DevLoginError } from "./http.js"
-import { isLocalKeycloak } from "./keycloak.js"
 import { newMember } from "./playwright.js"
 
 let identity: IdentityServer
@@ -627,22 +626,6 @@ describe("an account of newMember", () => {
       await Promise.all([sameApp.close(), sameAddress.close()])
       other.remove()
     }
-  })
-
-  it("never creates an account outside this machine", async () => {
-    expect(isLocalKeycloak("http://id.localhost:8080/realms/app")).toBe(true)
-    for (const authority of [
-      "https://id.example.test/realms/app",
-      "https://localhost.example.test/realms/app",
-      "http://192.168.1.4:8080/realms/app",
-    ])
-      expect(isLocalKeycloak(authority)).toBe(false)
-    const dev = await start(
-      `export default { authority: "https://id.example.test/realms/app", clientId }`,
-    )
-    const refused = await dev.post("/members", {})
-    expect(refused.status).toBe(500)
-    expect(refused.text).toContain("give the site a pool")
   })
 })
 

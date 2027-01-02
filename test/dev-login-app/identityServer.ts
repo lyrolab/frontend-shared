@@ -59,7 +59,7 @@ const administer = (
   return { status: 201, headers: { Location: `${url.href}/${made}` } }
 }
 
-export const startIdentityServer = async () => {
+export const startIdentityServer = async (host = "127.0.0.1") => {
   const users = new Map<string, User>()
   const refreshTokens = new Map<string, string>()
   const codes = new Map<string, string>()
@@ -180,7 +180,7 @@ export const startIdentityServer = async () => {
     })()
   })
   await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve)
+    server.listen(0, host, resolve)
   })
   const { port } = server.address() as AddressInfo
   return {

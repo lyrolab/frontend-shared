@@ -1,5 +1,6 @@
 import {
   DevLoginError,
+  expectLocal,
   isHttpAddress,
   isLoopback,
   messageOf,
@@ -16,26 +17,14 @@ const LOCAL_ADMIN: Credentials = { username: "admin", password: "admin" }
 export const isLocalKeycloak = (authority: string) =>
   isHttpAddress(authority) && isLoopback(authority) && REALM.test(authority)
 
-/** What exists in a realm stays there: only what an existing user has can be added or removed. */
-const keepsAccounts = (method: string, realm: string, { pathname }: URL) =>
-  ["GET", "PUT"].includes(method) ||
-  (pathname.startsWith(`${realm}/`) &&
-    /^\/users\/[\w-]+\/[\w-]+(?:\/|$)/.test(pathname.slice(realm.length)))
-
-/**
- * Keycloak's admin API for the realm at `authority`. Elsewhere than on this machine, it needs the
- * administrator's credentials, and neither creates nor deletes an account.
- */
-export const keycloakAdmin = (authority: string, given?: Credentials) => {
+/** Keycloak's admin API for the realm at `authority`, on this machine alone. */
+export const keycloakAdmin = (
+  authority: string,
+  credentials: Credentials = LOCAL_ADMIN,
+) => {
   const [, server, realm] = REALM.exec(authority) ?? []
-  const isLocal = isLocalKeycloak(authority)
-  const credentials = given ?? (isLocal ? LOCAL_ADMIN : undefined)
 
   const signIn = async () => {
-    if (!credentials)
-      throw new DevLoginError(
-        `${authority} is not on this machine: give the credentials of its administrator`,
-      )
     const { text } = await send(
       `${server}/realms/master/protocol/openid-connect/token`,
       {
@@ -62,13 +51,8 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
       throw new DevLoginError(
         `${authority} is not the address of a Keycloak realm`,
       )
-    const base = new URL(`${server}/admin/realms/${realm}`)
-    const url = new URL(`${base.href}${path}`)
-    if (!isLocal && !keepsAccounts(method.toUpperCase(), base.pathname, url))
-      throw new DevLoginError(
-        `Nothing is created or deleted at ${authority}, which is not on this machine: ${method} ${path}`,
-      )
-    const reply = await send(url.href, {
+    expectLocal(authority)
+    const reply = await send(`${server}/admin/realms/${realm}${path}`, {
       method,
       headers: {
         Authorization: `Bearer ${await signIn()}`,

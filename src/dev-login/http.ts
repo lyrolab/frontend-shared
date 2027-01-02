@@ -35,6 +35,16 @@ export const isLoopback = (url: string): boolean => {
   )
 }
 
+/** Refuses an address of another machine, which must receive nothing of the dev sign-in. */
+export const expectLocal = (address: string) => {
+  if (isHttpAddress(address) && isLoopback(address)) return
+  // The query of a redirection holds the secrets of a sign-in.
+  const [shown] = address.split(/[?#]/)
+  throw new DevLoginError(
+    `${shown} is not on this machine, and the dev sign-in sends nothing anywhere else. Point the app and the \`authority\` of e2e/session.ts at a local Keycloak, or sign in with the app's own form.`,
+  )
+}
+
 // Browsers send every `*.localhost` name to this machine; not every system's resolver does.
 const lookupLoopback: LookupFunction = (_hostname, options, callback) => {
   if (options.all) callback(null, LOOPBACK)

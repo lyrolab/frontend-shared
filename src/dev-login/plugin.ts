@@ -6,7 +6,7 @@ import { createAccounts, type Accounts, type Loans } from "./accounts.js"
 import { findUp, originOf } from "./address.js"
 import { examine, isFromThisMachine, type Accepted } from "./guard.js"
 import { runHook } from "./hook.js"
-import { messageOf, readJson } from "./http.js"
+import { expectLocal, isLoopback, messageOf, readJson } from "./http.js"
 import { renderPage, type PageContent } from "./page.js"
 import { MEMBERS_PATH, SESSION_PATH, SIGN_IN_PATH } from "./paths.js"
 import { resolveSites, type ResolvedSite } from "./sites.js"
@@ -151,26 +151,29 @@ const serve = async (
   const here = sites.filter((site) => site.origin === origin)
   const named = here.flatMap((site) => site.named)
 
-  const expectHere = (name: string, place: ResolvedSite) => {
+  const expectUsable = (name: string, place: ResolvedSite) => {
     if (place.origin !== origin)
       throw new Refusal(
         421,
         `${name} signs in at ${place.origin}${SIGN_IN_PATH}`,
         { at: place.origin },
       )
+    expectLocal(place.site.authority)
   }
 
   const find = (name: string) => {
     const found = accounts.find(name)
     if (!found) throw new Refusal(404, `No account is named ${name}`)
-    expectHere(name, found.place)
+    expectUsable(name, found.place)
     return found
   }
 
   const showPage = () => {
     const name = isOwn ? url.searchParams.get("as") : null
     const content = {
-      accounts: named,
+      accounts: here
+        .filter(({ site }) => isLoopback(site.authority))
+        .flatMap((site) => site.named),
       elsewhere: sites
         .filter((site) => site.origin !== origin)
         .flatMap((site) =>
@@ -189,13 +192,16 @@ const serve = async (
         "Content-Security-Policy": policy,
       })
     }
-    if (name === null) return show(200, {})
     try {
+      if (name === null) {
+        for (const { site } of here) expectLocal(site.authority)
+        return show(200, {})
+      }
       find(name)
       return show(200, { signIn: name })
     } catch (error) {
-      if (!(error instanceof Refusal)) throw error
-      return show(error.status, { message: error.message })
+      const status = error instanceof Refusal ? error.status : 500
+      return show(status, { message: messageOf(error) })
     }
   }
 
@@ -219,7 +225,7 @@ const serve = async (
     const place =
       known?.place ?? [...here, ...sites].find(({ site }) => site.pool)
     if (!place) throw new Refusal(404, `No account is named ${like}`)
-    expectHere(like, place)
+    expectUsable(like, place)
     const lent = await accounts.lend(
       place,
       known?.account.like ?? like,

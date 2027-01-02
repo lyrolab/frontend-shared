@@ -31,10 +31,6 @@ const take = async ({ site }: ResolvedSite, like: string): Promise<Taken> => {
       runHook(`\`pool.giveBack\` of ${name}`, () => pool.giveBack(account))
     return { account, giveBack }
   }
-  if (!isLocalKeycloak(authority))
-    throw new Error(
-      `No account is created at ${authority}, which is not on this machine: give the site a pool`,
-    )
   const account = completeAccount(name, {}, like)
   const keycloak = keycloakAdmin(authority, admin)
   const id = await keycloak.createUser(account)

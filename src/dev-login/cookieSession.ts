@@ -1,4 +1,4 @@
-import { DevLoginError, send } from "./http.js"
+import { DevLoginError, expectLocal, send } from "./http.js"
 import type { CookieSite, Credentials, Session } from "./types.js"
 
 const MOST_STEPS = 20
@@ -102,6 +102,8 @@ export const openCookieSession = async (
 
   for (let count = 0; count < MOST_STEPS; count++) {
     const { url, fields } = step
+    const isApp = new URL(url).origin === origin
+    if (!isApp) expectLocal(url)
     const cookie = jar.header(url)
     const reply = await send(url, {
       method: fields ? "POST" : "GET",
@@ -110,7 +112,6 @@ export const openCookieSession = async (
     })
     jar.keep(url, reply.cookies)
 
-    const isApp = new URL(url).origin === origin
     const isNew = reply.cookies.some((line) => !isOver(line))
     if (isApp && gavePassword && isNew)
       return {
