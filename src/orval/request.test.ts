@@ -277,6 +277,16 @@ it("sends and stops calls in a browser without AbortSignal.any", async () => {
       "rejected",
       "rejected",
     ])
+
+    const kept = live().signal
+    const added = vi.spyOn(kept, "addEventListener")
+    const removed = vi.spyOn(kept, "removeEventListener")
+    await request({ ...echo, signal: live().signal }, { signal: kept })
+    await expect(
+      request({ url: "http://[", signal: live().signal }, { signal: kept }),
+    ).rejects.toThrow()
+    expect(added).toHaveBeenCalledTimes(2)
+    expect(removed.mock.calls).toEqual(added.mock.calls)
   } finally {
     Object.defineProperty(AbortSignal, "any", any)
   }
