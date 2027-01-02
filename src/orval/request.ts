@@ -96,6 +96,30 @@ const sendOne = (
   }
 }
 
+/**
+ * `AbortSignal.any` is missing in Safari before 17.4 and Chrome before 116. `release` lets go of
+ * the signals given, as one of them may outlive many calls.
+ */
+const joinSignals = (
+  signals: AbortSignal[],
+): { signal?: AbortSignal; release: () => void } => {
+  if (signals.length < 2) return { signal: signals[0], release: () => {} }
+  if ("any" in AbortSignal)
+    return { signal: AbortSignal.any(signals), release: () => {} }
+  const joined = new AbortController()
+  const abort = ({ target }: Pick<Event, "target">) =>
+    joined.abort((target as AbortSignal).reason)
+  for (const signal of signals) {
+    if (signal.aborted) abort({ target: signal })
+    signal.addEventListener("abort", abort)
+  }
+  return {
+    signal: joined.signal,
+    release: () =>
+      signals.forEach((signal) => signal.removeEventListener("abort", abort)),
+  }
+}
+
 /** The function a generated client calls through: it returns the answer's data. */
 export const createRequest =
   (http: AxiosInstance) =>
@@ -108,15 +132,22 @@ export const createRequest =
       | AbortSignal
       | undefined
     )[]
-    const response = await http.request<T>({
-      // The back ends read a list as a repeated key.
-      paramsSerializer: http.defaults.paramsSerializer ?? { indexes: null },
-      ...config,
-      ...options,
-      headers: joinHeaders(config.headers, options.headers),
-      signal: AbortSignal.any(signals.filter((signal) => signal !== undefined)),
-      adapter: sendOne(http, requestOptions),
-    })
-    onResponse?.(response)
-    return response.data
+    const { signal, release } = joinSignals(
+      signals.filter((given) => given !== undefined),
+    )
+    try {
+      const response = await http.request<T>({
+        // The back ends read a list as a repeated key.
+        paramsSerializer: http.defaults.paramsSerializer ?? { indexes: null },
+        ...config,
+        ...options,
+        headers: joinHeaders(config.headers, options.headers),
+        signal,
+        adapter: sendOne(http, requestOptions),
+      })
+      onResponse?.(response)
+      return response.data
+    } finally {
+      release()
+    }
   }

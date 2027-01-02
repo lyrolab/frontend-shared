@@ -251,6 +251,47 @@ it("stops for the query's signal or the caller's, without stopping another call"
   ).rejects.toMatchObject({ code: AxiosError.ERR_CANCELED })
 })
 
+it("sends and stops calls in a browser without AbortSignal.any", async () => {
+  const any = Object.getOwnPropertyDescriptor(AbortSignal, "any")!
+  Reflect.deleteProperty(AbortSignal, "any")
+  try {
+    const { request } = setup()
+    const live = () => new AbortController()
+    const [query, caller] = [live(), live()]
+    const calls = Promise.allSettled([
+      request(echo),
+      request({ ...echo, signal: live().signal }, { signal: live().signal }),
+      request({ ...echo, signal: query.signal }, { signal: live().signal }),
+      request({ ...echo, signal: live().signal }, { signal: caller.signal }),
+      request(
+        { ...echo, signal: live().signal },
+        { signal: AbortSignal.abort() },
+      ),
+    ])
+    query.abort()
+    caller.abort()
+    expect((await calls).map(({ status }) => status)).toEqual([
+      "fulfilled",
+      "fulfilled",
+      "rejected",
+      "rejected",
+      "rejected",
+    ])
+
+    const kept = live().signal
+    const added = vi.spyOn(kept, "addEventListener")
+    const removed = vi.spyOn(kept, "removeEventListener")
+    await request({ ...echo, signal: live().signal }, { signal: kept })
+    await expect(
+      request({ url: "http://[", signal: live().signal }, { signal: kept }),
+    ).rejects.toThrow()
+    expect(added).toHaveBeenCalledTimes(2)
+    expect(removed.mock.calls).toEqual(added.mock.calls)
+  } finally {
+    Object.defineProperty(AbortSignal, "any", any)
+  }
+})
+
 it("repeats the key of a list, unless the instance writes lists its own way", async () => {
   const { http, request } = setup()
   const call = { ...echo, params: { tag: ["a", "b"] } }
