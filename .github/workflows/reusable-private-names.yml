@@ -2,9 +2,17 @@ name: Reusable private names
 
 on:
   workflow_call:
+    inputs:
+      allowed-names:
+        description: >-
+          Names this repository may use besides its own, one per line. They are not secret here:
+          this value shows in the caller's file and in the log.
+        type: string
+        required: false
+        default: ""
     secrets:
       PRIVATE_NAMES:
-        description: One name per line. Without it, the check says so and passes.
+        description: One name or email address per line. Without it, the check says so and passes.
         required: false
 
 permissions:
@@ -20,6 +28,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: searched
+          # Every commit, without the contents of old files.
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Checkout the check, at the version of this workflow
@@ -35,3 +46,4 @@ jobs:
         run: node check/scripts/private-names.mjs searched
         env:
           PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+          ALLOWED_NAMES: ${{ inputs.allowed-names }}

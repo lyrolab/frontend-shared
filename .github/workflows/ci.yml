@@ -28,3 +28,12 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run test:dev-login
       - run: npm run test:e2e
+
+  # A made-up name, present in this file, passes only when the workflow reads the history and
+  # its input.
+  private-names-workflow:
+    uses: ./.github/workflows/reusable-private-names.yml
+    with:
+      allowed-names: madeupproduct
+    secrets:
+      PRIVATE_NAMES: madeupproduct

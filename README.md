@@ -935,9 +935,13 @@ The app and the journeys find them as variables. The file of the nightly is the 
 ## Private names (GitHub Actions)
 
 Public repositories do not name private projects. The reusable workflow
-`reusable-private-names.yml` searches every tracked file, every path and the title of the pull
-request for the names in the `PRIVATE_NAMES` secret, which holds one name per line. A name may
-contain a slash, such as `owner/name`.
+`reusable-private-names.yml` searches for the names in the `PRIVATE_NAMES` secret, which holds one
+name or email address per line. A name may contain a slash, such as `owner/name`. It reads:
+
+- every tracked file and every path;
+- the title of the pull request;
+- the commits of the pull request, or those of the push: the name and email of the author and of the
+  committer, and the message.
 
 ```yaml
 name: Private names
@@ -959,13 +963,38 @@ jobs:
       PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
 ```
 
+One list works in every repository, as each may use its own name. A product whose repository has
+another name gives the product's name in `allowed-names`, one per line:
+
+```yaml
+jobs:
+  private-names:
+    uses: lyrolab/frontend-shared/.github/workflows/reusable-private-names.yml@main
+    with:
+      allowed-names: acme
+    secrets:
+      PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+```
+
+- **A repository's own name is allowed there**, in any case, in `owner/name` and as a package scope:
+  `acme`, `Acme` and `@acme/ui` in the repository `acme`. Part of a repository's name is not: the
+  repository `acme-web` needs `allowed-names: acme` to write `acme` alone.
+- **An allowed name covers only itself.** Where `acme` is allowed, the listed names `acme/other` and
+  `someone@acme.example` are still found, and so is a listed name right beside it.
+- **`allowed-names` is not secret.** It shows in the workflow file and in the log.
 - **Whole words, any case.** Anything that is not a letter separates words, and so does a capital
   in an identifier: the name `acme` is found in `com.example.acme`, `acme-web`, `acme2` and
   `AcmeWidget`, not in `acmeist`.
 - **The output never contains a name.** It gives the path and line of a match, or the number of the
   file when its path is what matches. To find file number 12, check out the searched commit
-  (`refs/pull/<number>/merge` for a pull request) and run `git ls-files | sed -n 12p`.
-- **Nothing from the pull request runs.** Its files are read as UTF-8 text by the script on `main`.
+  (`refs/pull/<number>/merge` for a pull request) and run `git ls-files | sed -n 12p`. For a commit,
+  it gives the hash and the field or the line of the message: amend or rebase to change it.
+- **A push is checked from the commit before it.** A new or rewritten branch is checked from the
+  default branch, and a new or rewritten default branch from its first commit.
+- **The whole history is needed.** The workflow fetches it without the contents of old files. In a
+  shallow checkout, the script fails with `INCOMPLETE_HISTORY` rather than skip a commit.
+- **Nothing from the pull request runs.** Its files and commits are read as UTF-8 text by the script
+  on `main`.
 - **Without the secret, the check says so and passes.** GitHub gives no secret to pull requests from
   forks or Dependabot; the run on `main` checks them after the merge.
 

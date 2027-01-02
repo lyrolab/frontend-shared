@@ -12,7 +12,11 @@ import { dirname, join } from "node:path"
 import { afterEach, beforeEach, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-import { containsName, parseNames } from "../scripts/private-names.mjs"
+import {
+  allowedNames,
+  containsName,
+  parseNames,
+} from "../scripts/private-names.mjs"
 
 const script = fileURLToPath(
   new URL("../scripts/private-names.mjs", import.meta.url),
@@ -38,7 +42,70 @@ function track(path, content) {
   execFileSync("git", ["-C", root, "add", "--all"])
 }
 
-function check({ names = NAMES, title = "feat: add a page", event } = {}) {
+const SOMEONE = { name: "Someone", email: "someone@example.com" }
+
+function git(...args) {
+  return execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim()
+}
+
+function commit(message, { author = SOMEONE, committer = SOMEONE } = {}) {
+  const tree = git("write-tree")
+  const parent = spawnSync(
+    "git",
+    ["-C", root, "rev-parse", "-q", "--verify", "HEAD"],
+    {
+      encoding: "utf8",
+    },
+  ).stdout.trim()
+  const sha = execFileSync(
+    "git",
+    ["-C", root, "commit-tree", tree, ...(parent ? ["-p", parent] : [])],
+    {
+      encoding: "utf8",
+      input: message,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: author.name,
+        GIT_AUTHOR_EMAIL: author.email,
+        GIT_COMMITTER_NAME: committer.name,
+        GIT_COMMITTER_EMAIL: committer.email,
+      },
+    },
+  ).trim()
+  git("update-ref", "HEAD", sha)
+  return sha
+}
+
+const publish = (branch, sha) =>
+  git("update-ref", `refs/remotes/origin/${branch}`, sha)
+
+const pullRequest = (base, head) =>
+  JSON.stringify({
+    pull_request: {
+      title: "feat: add a page",
+      base: { sha: base, ref: "main" },
+      head: { sha: head },
+    },
+  })
+
+const NO_COMMIT = "0".repeat(40)
+
+const push = (before, after, branch = "main") =>
+  JSON.stringify({
+    ref: `refs/heads/${branch}`,
+    before,
+    after,
+    repository: { default_branch: "main" },
+  })
+
+function check({
+  names = NAMES,
+  title = "feat: add a page",
+  event,
+  repository = "someone/website",
+  allowed = "",
+  directory = root,
+} = {}) {
   const eventPath = join(dir, "event.json")
   writeFileSync(
     eventPath,
@@ -46,7 +113,7 @@ function check({ names = NAMES, title = "feat: add a page", event } = {}) {
   )
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
-    [script, root],
+    [script, directory],
     {
       encoding: "utf8",
       timeout: 10_000,
@@ -54,6 +121,8 @@ function check({ names = NAMES, title = "feat: add a page", event } = {}) {
         PATH: process.env.PATH,
         GITHUB_EVENT_PATH: eventPath,
         PRIVATE_NAMES: names,
+        GITHUB_REPOSITORY: repository,
+        ALLOWED_NAMES: allowed,
       },
     },
   )
@@ -197,4 +266,161 @@ test("a crash fails without the message of its error", () => {
   const missing = check()
   assert.equal(missing.status, 1)
   assert.match(missing.output, /could not finish \(ENOENT\)/)
+})
+
+test("a repository may use its own name, in any case and as a scope", () => {
+  const names = ["zorblax", "@zorblax", "acme/zorblax"]
+  const allowed = allowedNames({ repository: "Acme/Zorblax" })
+  for (const text of [
+    "zorblax",
+    "ZORBLAX",
+    "ZorblaxWidget",
+    "@zorblax/ui",
+    "https://github.com/acme/zorblax",
+  ]) {
+    assert.equal(containsName(text, names), true, text)
+    assert.equal(containsName(text, names, allowed), false, text)
+  }
+})
+
+test("an allowed name covers only its own characters", () => {
+  const names = [
+    "zorblax",
+    "gizmos",
+    "zorblax/gizmos",
+    "zorblax-studio",
+    "jane@zorblax.example",
+  ]
+  const allowed = allowedNames({ repository: "acme/zorblax" })
+  for (const text of [
+    "zorblax gizmos",
+    "ZorblaxGizmos",
+    "@zorblax/gizmos",
+    "zorblax-studio",
+    "jane@zorblax.example",
+  ]) {
+    assert.equal(containsName(text, names, allowed), true, text)
+  }
+  assert.equal(
+    containsName("zorblax/gizmos", ["zorblax/gizmos"], allowed),
+    true,
+  )
+})
+
+test("a listed name is allowed inside the repository's name, not alone", () => {
+  const allowed = allowedNames({ repository: "acme/zorblax-web" })
+  assert.equal(containsName("zorblax-web", ["zorblax"], allowed), false)
+  assert.equal(containsName("zorblax-website", ["zorblax"], allowed), true)
+  assert.equal(containsName("zorblax", ["zorblax"], allowed), true)
+})
+
+test("the check allows the repository's name and the extra names", () => {
+  track("zorblax/index.js", "import '@zorblax/ui'\n")
+  const title = "feat: port Zorblax"
+  assert.equal(check({ title }).status, 1)
+  assert.equal(check({ title, repository: "someone/Zorblax" }).status, 0)
+  assert.equal(check({ title, allowed: "other\n Zorblax \n" }).status, 0)
+  track("b.txt", "acme/gizmos\n")
+  const { status, output } = check({ title, repository: "someone/zorblax" })
+  assert.equal(status, 1)
+  assert.match(output, /^- b\.txt, line 1$/m)
+})
+
+test("each field of a pull request's commits is checked", () => {
+  const base = commit("first")
+  const named = commit("feat: one\n\nFor Zorblax.\n", {
+    author: { name: "Zorblax Team", email: "a@example.com" },
+    committer: { name: "Someone", email: "jane@gizmos.example" },
+  })
+  const addressed = commit("feat: two", {
+    author: { name: "Someone", email: "Jane@Gizmos.example" },
+    committer: { name: "zorblax", email: "b@example.com" },
+  })
+  const { status, output } = check({
+    names: "zorblax\njane@gizmos.example",
+    event: pullRequest(base, addressed),
+  })
+  assert.equal(status, 1)
+  assert.deepEqual(output.match(/^- .*$/gm), [
+    `- commit ${addressed}, the author's email`,
+    `- commit ${addressed}, the committer's name`,
+    `- commit ${named}, the author's name`,
+    `- commit ${named}, the committer's email`,
+    `- commit ${named}, line 3 of the message`,
+  ])
+  assert.doesNotMatch(output, /jane|team/i)
+})
+
+test("an allowed name is allowed in commits", () => {
+  const base = commit("first")
+  const head = commit("feat: zorblax")
+  const event = pullRequest(base, head)
+  assert.equal(check({ event }).status, 1)
+  assert.equal(check({ event, allowed: "zorblax" }).status, 0)
+})
+
+test("the commits that the base branch has are not the pull request's", () => {
+  const base = commit("first")
+  const merged = commit("feat: zorblax")
+  const head = commit("feat: a page")
+  const event = pullRequest(base, head)
+  assert.equal(check({ event }).status, 1)
+  publish("main", merged)
+  assert.equal(check({ event }).status, 0)
+})
+
+test("a push is checked from the commit before it", () => {
+  const old = commit("feat: zorblax")
+  const before = commit("second")
+  const clean = commit("third")
+  const named = commit("feat: zorblax again")
+  publish("main", named)
+  assert.equal(check({ event: push(before, clean) }).status, 0)
+  const { status, output } = check({ event: push(before, named) })
+  assert.equal(status, 1)
+  assert.match(output, new RegExp(`^- commit ${named}, line 1 of`, "m"))
+  assert.doesNotMatch(output, new RegExp(old))
+})
+
+test("a new or rewritten branch is checked from the default branch", () => {
+  const old = commit("feat: zorblax")
+  publish("main", old)
+  const clean = commit("second")
+  const named = commit("feat: zorblax again")
+  for (const before of [NO_COMMIT, "1".repeat(40)]) {
+    assert.equal(check({ event: push(before, clean, "page") }).status, 0)
+    const { status, output } = check({ event: push(before, named, "page") })
+    assert.equal(status, 1)
+    assert.match(output, new RegExp(named))
+    assert.doesNotMatch(output, new RegExp(old))
+  }
+})
+
+test("a new or rewritten default branch is checked from its first commit", () => {
+  const old = commit("feat: zorblax")
+  const head = commit("second")
+  publish("main", head)
+  for (const before of [NO_COMMIT, "1".repeat(40)]) {
+    const { status, output } = check({ event: push(before, head) })
+    assert.equal(status, 1)
+    assert.match(output, new RegExp(old))
+  }
+})
+
+test("a history that misses commits fails, and is not needed without one", () => {
+  const base = commit("first")
+  const middle = commit("feat: zorblax")
+  const head = commit("third")
+  const shallow = join(dir, "shallow")
+  execFileSync("git", ["clone", "-q", "--depth=1", `file://${root}`, shallow])
+  for (const event of [pullRequest(base, head), push(middle, head)]) {
+    const { status, output } = check({ event, directory: shallow })
+    assert.equal(status, 1)
+    assert.match(output, /could not finish \(INCOMPLETE_HISTORY\)/)
+  }
+  assert.equal(check({ directory: shallow }).status, 0)
+
+  const unknown = check({ event: pullRequest(base, "1".repeat(40)) })
+  assert.equal(unknown.status, 1)
+  assert.match(unknown.output, /could not finish \(INCOMPLETE_HISTORY\)/)
 })
