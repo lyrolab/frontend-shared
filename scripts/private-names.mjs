@@ -4,9 +4,10 @@ import { join, resolve } from "node:path"
 import process from "node:process"
 import { pathToFileURL } from "node:url"
 
-// Searches the tracked files of a repository, and the title of the pull request being checked,
-// for the names listed in PRIVATE_NAMES. The output is public: it says where a name is and never
-// contains the name, a matching path, the title or the message of an error.
+// Searches the tracked files of a repository, and the title and commits of the pull request or the
+// push being checked, for the names listed in PRIVATE_NAMES. The output is public: it says where a
+// name is and never contains the name, a matching path, the title, anything written in a commit or
+// the message of an error.
 
 const isLetter = (character) => /\p{L}/u.test(character)
 const isUpper = (character) => /\p{Lu}/u.test(character)
@@ -33,27 +34,147 @@ export function parseNames(list = "") {
     .filter(Boolean)
 }
 
-export function containsName(text, names) {
+function* occurrences(text, name) {
+  const pattern = new RegExp(escapeForRegExp(name), "giu")
+  for (let match; (match = pattern.exec(text));) {
+    const start = match.index
+    const end = start + match[0].length
+    if (isWordEdge(text, start) && isWordEdge(text, end)) yield { start, end }
+    const [firstCharacter] = match[0]
+    pattern.lastIndex = start + firstCharacter.length
+  }
+}
+
+// An allowed name covers only its own characters: a longer name around it, or one beside it, is
+// still found.
+export function containsName(text, names, allowed = []) {
+  let allowedPlaces
+  const isAllowed = ({ start, end }) => {
+    allowedPlaces ??= allowed.flatMap((name) => [...occurrences(text, name)])
+    return allowedPlaces.some(
+      (place) => place.start <= start && end <= place.end,
+    )
+  }
   return names.some((name) => {
-    const pattern = new RegExp(escapeForRegExp(name), "giu")
-    for (let match; (match = pattern.exec(text));) {
-      const end = match.index + match[0].length
-      if (isWordEdge(text, match.index) && isWordEdge(text, end)) return true
-      const [firstCharacter] = match[0]
-      pattern.lastIndex = match.index + firstCharacter.length
+    for (const place of occurrences(text, name)) {
+      if (!isAllowed(place)) return true
     }
     return false
   })
 }
 
-function trackedPaths(root) {
-  return execFileSync("git", ["-C", root, "ls-files", "-z"], {
+export function allowedNames({ repository = "", extra }) {
+  return [repository, repository.split("/").at(-1), ...parseNames(extra)]
+    .filter(Boolean)
+    .flatMap((name) => [name, `@${name}`])
+}
+
+function git(root, ...args) {
+  return execFileSync("git", ["-C", root, ...args], {
     encoding: "utf8",
     maxBuffer: Infinity,
     stdio: ["ignore", "pipe", "ignore"],
+    // A missing object is an error, never a request to the remote.
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
   })
+}
+
+const trackedPaths = (root) =>
+  git(root, "ls-files", "-z").split("\0").filter(Boolean)
+
+function hasCommit(root, revision) {
+  try {
+    git(root, "cat-file", "-e", `${revision}^{commit}`)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const failure = (code) => Object.assign(new Error(), { code })
+
+const isPullRequest = ({ name, payload }) =>
+  name.startsWith("pull_request") || Boolean(payload.pull_request)
+
+function requireText(...values) {
+  if (!values.every((value) => value && typeof value === "string")) {
+    throw failure("INCOMPLETE_EVENT")
+  }
+}
+
+function pullRequestTitle(event) {
+  if (!isPullRequest(event)) return ""
+  const title = event.payload.pull_request?.title
+  requireText(title)
+  return title
+}
+
+// The commits to check are those of `tip` that `known` does not have. Both come from the event: a
+// branch may move before the check runs, and then hide the commits it has received.
+function commitRange(root, { name, payload }) {
+  if (isPullRequest({ name, payload })) {
+    const tip = payload.pull_request?.head?.sha
+    const known = payload.pull_request?.base?.sha
+    requireText(tip, known)
+    return { tip, known }
+  }
+  if (name !== "push") return undefined
+
+  const { ref, before, after, repository } = payload
+  const defaultBranch = repository?.default_branch
+  requireText(ref, before, after, defaultBranch)
+  if (hasCommit(root, before)) return { tip: after, known: before }
+  // A new branch has no commit before the push, and a rewritten one has lost it.
+  const remoteDefault = `refs/remotes/origin/${defaultBranch}`
+  const hasKnown =
+    ref !== `refs/heads/${defaultBranch}` && hasCommit(root, remoteDefault)
+  return { tip: after, known: hasKnown ? remoteDefault : undefined }
+}
+
+function readCommits(root, event) {
+  const range = commitRange(root, event)
+  if (!range) return []
+  const { tip, known } = range
+  const isShallow =
+    git(root, "rev-parse", "--is-shallow-repository").trim() === "true"
+  if (
+    isShallow ||
+    !hasCommit(root, tip) ||
+    (known && !hasCommit(root, known))
+  ) {
+    throw failure("INCOMPLETE_HISTORY")
+  }
+  return git(
+    root,
+    "log",
+    "-z",
+    "--format=tformat:%H%n%an%n%ae%n%cn%n%ce%n%B",
+    tip,
+    ...(known ? ["--not", known] : []),
+    "--",
+  )
     .split("\0")
     .filter(Boolean)
+    .map((record) => {
+      const [
+        sha,
+        authorName,
+        authorEmail,
+        committerName,
+        committerEmail,
+        ...message
+      ] = record.split("\n")
+      return {
+        sha,
+        message,
+        people: {
+          "the author's name": authorName,
+          "the author's email": authorEmail,
+          "the committer's name": committerName,
+          "the committer's email": committerEmail,
+        },
+      }
+    })
 }
 
 // A link is read as the path it holds, so that it cannot point the check outside the repository.
@@ -65,20 +186,34 @@ function readTracked(path) {
 
 const printable = (path) => path.replace(/\p{Cc}/gu, "?")
 
-export function findPrivateNames({ root, title, names }) {
+export function findPrivateNames({ root, event, names, allowed }) {
   const places = []
-  if (containsName(title, names)) places.push("the pull request's title")
+  const isPrivate = (text) => containsName(text, names, allowed)
+  if (isPrivate(pullRequestTitle(event))) {
+    places.push("the pull request's title")
+  }
+
+  for (const { sha, people, message } of readCommits(root, event)) {
+    for (const [field, value] of Object.entries(people)) {
+      if (isPrivate(value)) places.push(`commit ${sha}, ${field}`)
+    }
+    message.forEach((line, index) => {
+      if (isPrivate(line)) {
+        places.push(`commit ${sha}, line ${index + 1} of the message`)
+      }
+    })
+  }
 
   trackedPaths(root).forEach((path, index) => {
-    const isPathPrivate = containsName(path, names)
+    const isPathPrivate = isPrivate(path)
     const fileNumber = `file number ${index + 1}`
     if (isPathPrivate) places.push(`the path of ${fileNumber}`)
 
     const text = readTracked(join(root, path))
-    if (!containsName(text, names)) return
+    if (!isPrivate(text)) return
     const shownPath = isPathPrivate ? fileNumber : printable(path)
     text.split("\n").forEach((line, lineIndex) => {
-      if (containsName(line, names)) {
+      if (isPrivate(line)) {
         places.push(`${shownPath}, line ${lineIndex + 1}`)
       }
     })
@@ -86,25 +221,31 @@ export function findPrivateNames({ root, title, names }) {
   return places
 }
 
-function pullRequestTitle(eventPath) {
-  if (!eventPath) return ""
-  const event = JSON.parse(readFileSync(eventPath, "utf8"))
-  return event.pull_request?.title ?? ""
-}
+const readEvent = ({
+  GITHUB_EVENT_NAME: name = "",
+  GITHUB_EVENT_PATH: path,
+}) => ({
+  name,
+  payload: path ? JSON.parse(readFileSync(path, "utf8")) : {},
+})
 
 function main() {
   const names = parseNames(process.env.PRIVATE_NAMES)
   if (names.length === 0) {
     console.log(
-      "::notice::PRIVATE_NAMES is not available to this run: nothing was checked.",
+      "::warning::PRIVATE_NAMES is not available to this run: nothing was checked.",
     )
     return
   }
 
   const places = findPrivateNames({
     root: resolve(process.argv[2] ?? "."),
-    title: pullRequestTitle(process.env.GITHUB_EVENT_PATH),
+    event: readEvent(process.env),
     names,
+    allowed: allowedNames({
+      repository: process.env.GITHUB_REPOSITORY,
+      extra: process.env.ALLOWED_NAMES,
+    }),
   })
   if (places.length === 0) {
     console.log("No private name found.")
