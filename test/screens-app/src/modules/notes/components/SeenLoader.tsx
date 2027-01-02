@@ -35,6 +35,26 @@ const LOADERS = {
       Loading your notes
     </p>
   ),
+  border: (
+    <div
+      role="progressbar"
+      style={{ height: 0, overflow: "hidden", borderTop: "6px solid navy" }}
+    />
+  ),
+  opening: (
+    <div
+      style={{
+        display: "grid",
+        gridTemplateRows: "0fr",
+        animation: "open 200ms 3s forwards",
+      }}
+    >
+      <style>{"@keyframes open { to { grid-template-rows: 1fr } }"}</style>
+      <div style={{ minHeight: 0, overflow: "hidden" }}>
+        <p aria-busy="true">Loading your notes</p>
+      </div>
+    </div>
+  ),
 }
 
 /** A loader a person sees and a measure of its box may not, then what it was there for. */

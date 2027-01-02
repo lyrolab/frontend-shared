@@ -151,7 +151,14 @@ test("a loader nobody can see leaves the page finished", () => {
 })
 
 test("a loader that can be seen is waited for, however it is drawn", () => {
-  for (const kind of ["pseudo", "line", "contents", "late"]) {
+  for (const kind of [
+    "pseudo",
+    "line",
+    "contents",
+    "late",
+    "border",
+    "opening",
+  ]) {
     const { text, problems } = all.shot(`lab.seen-${kind}.phone.en`)
     assert.match(text, /All your notes/, kind)
     assert.deepEqual(problems, [], kind)

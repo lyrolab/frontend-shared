@@ -29,6 +29,8 @@ export default sectionsOf<"en", "phone" | "desktop">()("lab", {
   "seen-line": at("seen-line"),
   "seen-contents": at("seen-contents"),
   "seen-late": at("seen-late"),
+  "seen-border": at("seen-border"),
+  "seen-opening": at("seen-opening"),
   document: { path: "/document", viewports: ["phone"] },
   skeleton: { ...at("skeleton"), expects: "loading" },
   toast: at("toast"),

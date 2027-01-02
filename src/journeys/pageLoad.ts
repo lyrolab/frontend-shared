@@ -23,12 +23,23 @@ export const waitForScripts = async (page: Page) => {
   }
   page.on("requestfinished", end)
   page.on("requestfailed", end)
-  // The requests a new document interrupts never end. This runs in each one, and not when a page
-  // only changes its address.
-  await page.exposeBinding(NEW_DOCUMENT, ({ frame }) => {
-    if (frame === page.mainFrame()) loading.clear()
+  // The requests a new document interrupts never end. Its own may start before its first script
+  // runs, and always follow its response: only the earlier ones are forgotten.
+  let earlier: Request[] = []
+  page.on("response", (response) => {
+    const request = response.request()
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame())
+      earlier = [...loading]
   })
-  await page.addInitScript(`window.${NEW_DOCUMENT}()`)
+  await page.exposeBinding(NEW_DOCUMENT, ({ frame }, hasResponse: boolean) => {
+    if (frame !== page.mainFrame()) return
+    for (const request of hasResponse ? earlier : loading)
+      loading.delete(request)
+  })
+  // Runs in each new document, and not when a page only changes its address.
+  await page.addInitScript(
+    `window.${NEW_DOCUMENT}(location.protocol.startsWith("http"))`,
+  )
 
   const settle = async () => {
     const start = performance.now()

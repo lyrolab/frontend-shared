@@ -137,7 +137,10 @@ interface Loaders {
 }
 
 const readPage = ({ loaders, spinner, toast, wanted }: Loaders) => {
-  /** Whether nobody can see a loader, for sure. In doubt it counts: a picture must not come too early. */
+  /**
+   * Whether nobody can see a loader, for sure. In doubt it counts: a picture must not come too
+   * early. A box without a size proves nothing: it may be drawn by its border, or about to open.
+   */
   const isHidden = (loader: Element) => {
     const parts = [loader, ...loader.querySelectorAll("*")]
     const around: Element[] = []
@@ -167,33 +170,15 @@ const readPage = ({ loaders, spinner, toast, wanted }: Loaders) => {
     )
       return true
 
-    /** Whether an element folded to nothing holds the whole loader, which nothing positioned leaves. */
-    const folds = (
-      element: Element,
-      { overflowX, overflowY }: CSSStyleDeclaration,
-    ) => {
-      const cuts = /hidden|auto|scroll/
-      // What the body cuts, the window cuts in its place.
-      if (!(element instanceof HTMLElement) || element.contains(document.body))
-        return false
-      const inside = around.slice(0, around.indexOf(element))
-      return (
-        ((cuts.test(overflowX) && element.clientWidth === 0) ||
-          (cuts.test(overflowY) && element.clientHeight === 0)) &&
-        !willChange(element, /width|height|size/i) &&
-        [...styles, ...inside.map((part) => getComputedStyle(part))].every(
-          ({ position }) => !/absolute|fixed/.test(position),
-        )
-      )
-    }
     return around.some((element) => {
       const style = getComputedStyle(element)
       if (style.display === "none") return true
-      // Neither its opacity nor its overflow applies.
-      if (style.display === "contents") return false
-      if (style.opacity === "0" && !willChange(element, /^opacity$/))
-        return true
-      return style.display !== "inline" && folds(element, style)
+      return (
+        style.opacity === "0" &&
+        // Its opacity does not apply.
+        style.display !== "contents" &&
+        !willChange(element, /^opacity$/)
+      )
     })
   }
   const onScreen = (element: Element) => {
