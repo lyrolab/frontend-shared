@@ -170,8 +170,8 @@ importers:
         specifier: file:../..
         version: file:../..(@playwright/test@1.64.1)(eslint@9.39.5(supports-color@7.2.0))(msw@3.0.13(@types/node@26.6.12)(supports-color@7.2.0)(typescript@6.0.3)(vite@8.4.6(@types/node@26.6.12)))(prettier@3.10.3)(supports-color@7.2.0)(typescript@6.0.3)(vite@8.4.6(@types/node@26.6.12))
       '@lyrolab/worker-env':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.2.0
+        version: 2.2.0
       '@playwright/test':
         specifier: 1.64.1
         version: 1.64.1
@@ -402,8 +402,8 @@ packages:
       vite:
         optional: true
 
-  '@lyrolab/worker-env@2.1.0':
-    resolution: {integrity: sha512-by1tofcjMIClYS5Ee5KslsPOJuqZslJTexyjRrc5YRe853L9WpaykyZyfc6AtQJ9OslCm9+wAdrJIAJ2jZi5GQ==}
+  '@lyrolab/worker-env@2.2.0':
+    resolution: {integrity: sha512-39KQeNldQso2UyASIuOnormdwPmsEfKevRva0unaVun4I/gYbssaG9DIsY4O5oyrlCXc6ANFEMpIG3sgmaFbAw==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -2170,7 +2170,7 @@ snapshots:
       - supports-color
       - tsrs
 
-  '@lyrolab/worker-env@2.1.0':
+  '@lyrolab/worker-env@2.2.0':
     dependencies:
       pg: 8.23.1
     transitivePeerDependencies:

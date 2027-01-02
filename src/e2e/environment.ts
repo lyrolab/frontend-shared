@@ -29,6 +29,9 @@ export class AppFailure extends Error {}
 const TOO_OLD =
   "Journeys need `worker down --fakes`, which comes with @lyrolab/worker-env 2.2"
 
+/** How long a stop may take before the run goes on: `worker down` then says what it waits for. */
+const STOP_LIMIT = 30_000
+
 const say = (text: string) => process.stdout.write(`${text}\n`)
 
 /**
@@ -62,12 +65,14 @@ export const createEnvironment = (e2e: string, variables: string[]) => {
     }
   }
 
-  /** What the environment is once it has finished starting or stopping. */
+  /** What the environment is once it has finished starting or stopping, save for a stop that hangs. */
   const settle = async (signal?: AbortSignal) => {
+    const limit = Date.now() + STOP_LIMIT
     for (;;) {
       const status = await readStatus(signal)
       if (["running", "stopped", "absent"].includes(status.status))
         return status
+      if (status.status === "stopping" && Date.now() > limit) return status
       await sleep(500)
     }
   }

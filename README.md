@@ -611,7 +611,7 @@ The screens and the journeys both run even if the first ones fail, and the comma
 
 **Your development environment comes back as it was**: running, stopped with its data, or absent, whether the run passes, fails or is interrupted, even by `kill -9` or a closed terminal. The journeys use `worker up --fakes`, whose data is apart from the development data, which the command never removes. Wait for the line that says the environment is back before you start another command on it.
 
-- It ends with `worker down --fakes`, then `worker up` if development ran before. Neither stops a development that someone else starts meanwhile. During the run, such a start takes the place of the app, and the run fails.
+- It ends with `worker down --fakes`, then `worker up` if development ran before. Neither stops a development that someone else starts meanwhile. During the run, such a start takes the place of the app, and the run fails. One that comes just as the run starts its app is stopped by it, and keeps its data.
 - Fakes that ran before stay, unless the last thing the run did was a `@clock` journey: it then removes them, as their date may have moved, and `worker up --fakes` starts new ones.
 - It comes back without the variables of the run: those whose name starts with `E2E_`, and those of `E2E_ENV`. It has every other variable of the shell that ran the command.
 - If it cannot come back, for instance because another of these variables breaks it, the results are there all the same, and the command gives the line to run. When every process of the run is killed at once, nothing puts it back: `worker up` does.

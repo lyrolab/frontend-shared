@@ -562,6 +562,46 @@ describe("lyro-e2e cleans up", { concurrency: 4 }, () => {
       )
     })
 
+  for (const [when, more, app, done] of [
+    ["at the end", "", "passed", ["passed"]],
+    ["between two journeys", `test("after", () => {})`, "failed", ["passed"]],
+  ])
+    test(`and tells a removal that takes too long ${when} from a failed journey`, async () => {
+      const {
+        app: folder,
+        write,
+        run,
+        part,
+        replaceWorker,
+      } = createApp(`slow-${app}`)
+      const slow = join(folder, "slow")
+      const stuck = join(folder, "stuck")
+      replaceWorker(`
+        if [ "$1" = status ] && [ -e "${stuck}" ]; then
+          echo '{"status":"stopping","mode":"fakes","kept":{}}'
+        elif [ "$1" != status ] && [ -e "${slow}" ]; then
+          touch "${stuck}"
+          echo "Waited 60 seconds for the removal, which goes on" >&2
+          exit 1
+        else exec "$(dirname "$0")/real-worker" "$@"; fi
+      `)
+      write(
+        `test("is green", clock, () => writeFileSync(${JSON.stringify(slow)}, ""))
+        ${more}`,
+      )
+      const { code, output } = await run("", "--journeys")
+      assert.equal(code, 2, output)
+      assert.match(output, new RegExp(`App \\| ${app}`))
+      assert.match(output, /Waited 60 seconds for the removal/)
+      assert.match(output, /This brings it back:\n.+worker" down --fakes/)
+      const { journeys } = part("journeys-1")
+      assert.deepEqual(
+        journeys.done.map(({ status }) => status),
+        done,
+      )
+      if (more) assert.match(journeys.appFailure, /Waited 60 seconds/)
+    })
+
   test("without the fakes whose date a journey moved", async () => {
     const { app, write, worker, start, status } = createApp("date")
     worker("up", "--fakes")
