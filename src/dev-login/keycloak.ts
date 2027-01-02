@@ -1,6 +1,6 @@
 import {
   DevLoginError,
-  expectLocal,
+  expectAllowed,
   isHttpAddress,
   isLoopback,
   messageOf,
@@ -17,14 +17,31 @@ const LOCAL_ADMIN: Credentials = { username: "admin", password: "admin" }
 export const isLocalKeycloak = (authority: string) =>
   isHttpAddress(authority) && isLoopback(authority) && REALM.test(authority)
 
-/** Keycloak's admin API for the realm at `authority`, on this machine alone. */
+/** Whether a request stays in the realm, and only adds or removes what an existing user has. */
+const keepsAccounts = (method: string, realm: string, { pathname }: URL) =>
+  `${pathname}/`.startsWith(`${realm}/`) &&
+  (["GET", "PUT"].includes(method) ||
+    /^\/users\/[\w-]+\/[\w-]+(?:\/|$)/.test(pathname.slice(realm.length)))
+
+/**
+ * Keycloak's admin API for the realm at `authority`. On another machine, it answers only for the
+ * realm that `hosted` names, needs the administrator's credentials, and neither creates nor deletes
+ * an account.
+ */
 export const keycloakAdmin = (
   authority: string,
-  credentials: Credentials = LOCAL_ADMIN,
+  given?: Credentials,
+  hosted?: string,
 ) => {
   const [, server, realm] = REALM.exec(authority) ?? []
+  const isLocal = isLocalKeycloak(authority)
+  const credentials = given ?? (isLocal ? LOCAL_ADMIN : undefined)
 
   const signIn = async () => {
+    if (!credentials)
+      throw new DevLoginError(
+        `${authority} is not on this machine: give the credentials of its administrator`,
+      )
     const { text } = await send(
       `${server}/realms/master/protocol/openid-connect/token`,
       {
@@ -51,8 +68,14 @@ export const keycloakAdmin = (
       throw new DevLoginError(
         `${authority} is not the address of a Keycloak realm`,
       )
-    expectLocal(authority)
-    const reply = await send(`${server}/admin/realms/${realm}${path}`, {
+    expectAllowed({ authority, hosted })
+    const base = new URL(`${server}/admin/realms/${realm}`)
+    const url = new URL(`${base.href}${path}`)
+    if (!isLocal && !keepsAccounts(method.toUpperCase(), base.pathname, url))
+      throw new DevLoginError(
+        `Nothing is created or deleted at ${authority}, which is not on this machine, and no other realm is reached: ${method} ${path}`,
+      )
+    const reply = await send(url.href, {
       method,
       headers: {
         Authorization: `Bearer ${await signIn()}`,

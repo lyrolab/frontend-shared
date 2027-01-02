@@ -20,7 +20,7 @@ export interface PreparedAccount extends Account {
   origin: string
   /** Signs in, and gives the headers that make a request to the app's API theirs. */
   headers: () => Promise<Record<string, string>>
-  /** Calls Keycloak's admin API, from the realm down: `keycloak("GET", "/users")`. */
+  /** Calls Keycloak's admin API, from the realm down: `keycloak("GET", "/users")`. Creates and deletes accounts on this machine alone. */
   keycloak: KeycloakCall
 }
 
@@ -45,8 +45,14 @@ export interface Pool {
 
 /** One site: who can sign in there, and with which identity server. */
 interface CommonSite {
-  /** The identity server's address on this machine, written as the app gives it to its OIDC client. */
+  /** The identity server's address, written as the app gives it to its OIDC client. On this machine, unless `hosted` names it. */
   authority: string
+  /**
+   * The one `authority` allowed on another machine: a realm this project chose for its development
+   * accounts. Write it in full, with the reason, and never read it from the environment. Accounts
+   * are neither created nor deleted there.
+   */
+  hosted?: string
   /** The site's subdomain of the dev server's address, for an app with several sites. */
   subdomain?: string
   /** Who can sign in. `member` alone by default. */
@@ -64,7 +70,7 @@ interface CommonSite {
   pool?: Pool
   /** How long a borrowed or new account may be kept once it is prepared, in minutes: 10 by default. */
   loanMinutes?: number
-  /** Keycloak's administrator: `admin` and `admin` by default. */
+  /** Keycloak's administrator: `admin` and `admin` by default on this machine, none elsewhere. */
   keycloakAdmin?: Credentials
 }
 

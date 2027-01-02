@@ -20,21 +20,25 @@ import { newMember, signInAs } from "./playwright.js"
 import { completeAccount } from "./sites.js"
 import type { Site } from "./types.js"
 
-const HOSTED_ORIGIN = "https://id.example.test"
-const HOSTED = `${HOSTED_ORIGIN}/realms/app`
+const HOSTED = "http://id.example.test/realms/app"
+const ELSEWHERE = "http://elsewhere.example.test/realms/app"
 const REFUSAL = `${HOSTED} is not on this machine`
 
 const hosted = vi.hoisted(() => ({ sent: [] as string[], stub: "" }))
 
-// The hosted identity server answers like a local one, so that only the refusal stops a sign-in.
+// Every other machine answers like a local identity server, so that only the refusal stops a sign-in.
 vi.mock("./http.js", async (original) => {
   const real = await original<typeof http>()
   return {
     ...real,
     send: (address: string, options?: Parameters<typeof real.send>[1]) => {
-      if (!address.startsWith(HOSTED_ORIGIN)) return real.send(address, options)
-      hosted.sent.push(address)
-      return real.send(address.replace(HOSTED_ORIGIN, hosted.stub), options)
+      if (real.isLoopback(address)) return real.send(address, options)
+      hosted.sent.push(`${options?.method ?? "GET"} ${address}`)
+      const { origin, host } = new URL(address)
+      return real.send(address.replace(origin, hosted.stub), {
+        ...options,
+        headers: { ...options?.headers, Host: host },
+      })
     },
   }
 })
@@ -83,6 +87,7 @@ describe("a hosted identity server", () => {
       expect(page.status).toBe(500)
       expect(page.text).toContain(REFUSAL)
       expect(page.text).toContain("at a local Keycloak")
+      expect(page.text).toContain("names it in `hosted`")
       expect(page.text).not.toContain("<button")
       expect(page.text).not.toMatch(/^signIn\("/m)
     }
@@ -109,32 +114,6 @@ describe("a hosted identity server", () => {
     expect(hosted.sent).toEqual([])
   })
 
-  it("receives nothing when a local server leads to it", async () => {
-    const local = createServer(({ url }, response) => {
-      if (url === "/sign-in")
-        response.writeHead(302, { Location: `${HOSTED}?state=secret` }).end()
-      else response.end(JSON.stringify({ token_endpoint: HOSTED }))
-    })
-    await new Promise<void>((resolve) => {
-      local.listen(0, "127.0.0.1", resolve)
-    })
-    const origin = `http://localhost:${(local.address() as AddressInfo).port}`
-    const authority = `${origin}/realms/app`
-    const sites: Site[] = [
-      { authority, clientId: "web" },
-      { authority, session: "cookie", signInPath: "/sign-in" },
-    ]
-    try {
-      for (const site of sites) {
-        const opening = openSession(site, origin, completeAccount("member"))
-        await expect(opening).rejects.toThrow(`${REFUSAL},`)
-      }
-    } finally {
-      local.close()
-    }
-    expect(hosted.sent).toEqual([])
-  })
-
   it.each([
     "https://localhost.example.test/realms/app",
     "http://localhost@id.example.test/realms/app",
@@ -144,6 +123,112 @@ describe("a hosted identity server", () => {
     await expect(
       openSession(site, "http://localhost", completeAccount("member")),
     ).rejects.toThrow("is not on this machine")
+  })
+})
+
+describe("a hosted identity server the site names", () => {
+  const SITE = `authority: "${HOSTED}", hosted: "${HOSTED}"`
+  const POOL = `pool: {
+    borrow: () => ({ username: "member@example.test", password: "local-password" }),
+    giveBack: () => {},
+  }`
+
+  beforeEach(() => {
+    const { username, password, email } = completeAccount("member")
+    identity.users.set("1", { id: "1", username, password, email })
+    const realFetch = fetch
+    vi.stubGlobal("fetch", (address: string, options?: RequestInit) =>
+      realFetch(address.replace(new URL(HOSTED).origin, hosted.stub), options),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ["tokens", `${SITE}, clientId: "web"`],
+    ["a cookie", `${SITE}, session: "cookie", signInPath: "/auth/sign-in"`],
+  ])(
+    "signs in to an app with %s, and lends from the pool alone",
+    async (_, site) => {
+      const dev = await start(`export default { ${site}, ${POOL} }`)
+      expect((await dev.get("/dev-login")).text).toContain('value="member"')
+      const session = await dev.signIn("member")
+      expect(session.status, session.text).toBe(200)
+      const member = await newMember({ devServer: dev.origin })
+      expect((await dev.signIn(member.name)).status).toBe(200)
+      await member.release()
+      expect(hosted.sent.join()).not.toMatch(/admin|master/)
+
+      hosted.sent.length = 0
+      app!.write("e2e/session.ts", `export default { ${site}, loanMinutes: 5 }`)
+      await expect(newMember({ devServer: dev.origin })).rejects.toThrow(
+        "give the site a pool",
+      )
+      expect(hosted.sent).toEqual([])
+    },
+  )
+
+  it.each([
+    `${HOSTED}-2`,
+    `${HOSTED}/other`,
+    `${HOSTED}?realm=other`,
+    HOSTED.replace("app", "App"),
+    HOSTED.replace("http:", "https:"),
+    HOSTED.replace(".test", ".test:8080"),
+    HOSTED.replace("id.", "other.id."),
+    ELSEWHERE,
+  ])("does not open %s", async (authority) => {
+    const site = { authority, hosted: HOSTED, clientId: "web" }
+    await expect(
+      openSession(site, "http://localhost", completeAccount("member")),
+    ).rejects.toThrow("is not on this machine")
+    expect(hosted.sent).toEqual([])
+  })
+
+  it("is the same with a slash at its end", async () => {
+    const site = { authority: `${HOSTED}/`, hosted: HOSTED, clientId: "web" }
+    await openSession(site, "http://localhost", completeAccount("member"))
+    expect(hosted.sent).toHaveLength(2)
+  })
+})
+
+describe("a sign-in led to another machine", () => {
+  it.each([
+    ["a local server", undefined, HOSTED],
+    ["a local server, even to the one the site names", HOSTED, HOSTED],
+    ["the hosted server", HOSTED, ELSEWHERE],
+  ])("by %s sends nothing there", async (by, named, target) => {
+    const leading = createServer(({ url }, response) => {
+      if (url === "/sign-in")
+        response.writeHead(302, { Location: `${target}?state=secret` }).end()
+      else response.end(JSON.stringify({ token_endpoint: target }))
+    })
+    await new Promise<void>((resolve) => {
+      leading.listen(0, "127.0.0.1", resolve)
+    })
+    const origin = `http://localhost:${(leading.address() as AddressInfo).port}`
+    hosted.stub = origin
+    const isHosted = by === "the hosted server"
+    const authority = isHosted ? HOSTED : `${origin}/realms/app`
+    const sites: Site[] = [
+      { authority, hosted: named, clientId: "web" },
+      { authority, hosted: named, session: "cookie", signInPath: "/sign-in" },
+    ]
+    try {
+      for (const site of sites) {
+        const opening = openSession(site, origin, completeAccount("member"))
+        await expect(opening).rejects.toThrow(
+          `${target} is not on this machine,`,
+        )
+      }
+    } finally {
+      leading.close()
+    }
+    expect(hosted.sent).toEqual(
+      isHosted ? [`GET ${HOSTED}/.well-known/openid-configuration`] : [],
+    )
   })
 })
 

@@ -1,5 +1,5 @@
 import { openCookieSession } from "./cookieSession.js"
-import { expectLocal } from "./http.js"
+import { expectAllowed } from "./http.js"
 import { keycloakAdmin } from "./keycloak.js"
 import { openOidcSession } from "./oidcSession.js"
 import type { ResolvedSite } from "./sites.js"
@@ -10,7 +10,7 @@ export const openSession = async (
   origin: string,
   account: Account,
 ): Promise<Session> => {
-  expectLocal(site.authority)
+  expectAllowed(site)
   return site.session === "cookie"
     ? openCookieSession(site, origin, account)
     : openOidcSession(site, account)
@@ -27,5 +27,5 @@ export const describeAccount = (
   ...(id && { id }),
   origin,
   headers: async () => (await open()).headers,
-  keycloak: keycloakAdmin(site.authority, site.keycloakAdmin).call,
+  keycloak: keycloakAdmin(site.authority, site.keycloakAdmin, site.hosted).call,
 })

@@ -6,7 +6,7 @@ import { createAccounts, type Accounts, type Loans } from "./accounts.js"
 import { findUp, originOf } from "./address.js"
 import { examine, isFromThisMachine, type Accepted } from "./guard.js"
 import { runHook } from "./hook.js"
-import { expectLocal, isLoopback, messageOf, readJson } from "./http.js"
+import { expectAllowed, isAllowed, messageOf, readJson } from "./http.js"
 import { renderPage, type PageContent } from "./page.js"
 import { MEMBERS_PATH, SESSION_PATH, SIGN_IN_PATH } from "./paths.js"
 import { resolveSites, type ResolvedSite } from "./sites.js"
@@ -158,7 +158,7 @@ const serve = async (
         `${name} signs in at ${place.origin}${SIGN_IN_PATH}`,
         { at: place.origin },
       )
-    expectLocal(place.site.authority)
+    expectAllowed(place.site)
   }
 
   const find = (name: string) => {
@@ -172,7 +172,7 @@ const serve = async (
     const name = isOwn ? url.searchParams.get("as") : null
     const content = {
       accounts: here
-        .filter(({ site }) => isLoopback(site.authority))
+        .filter(({ site }) => isAllowed(site))
         .flatMap((site) => site.named),
       elsewhere: sites
         .filter((site) => site.origin !== origin)
@@ -194,7 +194,7 @@ const serve = async (
     }
     try {
       if (name === null) {
-        for (const { site } of here) expectLocal(site.authority)
+        for (const { site } of here) expectAllowed(site)
         return show(200, {})
       }
       find(name)

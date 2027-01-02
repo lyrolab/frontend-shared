@@ -1,4 +1,4 @@
-import { DevLoginError, expectLocal, readJson, send } from "./http.js"
+import { DevLoginError, expectOnTheWay, readJson, send } from "./http.js"
 import type { Credentials, OidcSite, Session } from "./types.js"
 
 interface TokenAnswer {
@@ -39,7 +39,7 @@ const findTokenEndpoint = async (authority: string) => {
   const found = readJson(text) as { token_endpoint?: string } | undefined
   if (!found?.token_endpoint)
     throw new DevLoginError(`No identity server at ${authority}`)
-  expectLocal(found.token_endpoint)
+  expectOnTheWay(found.token_endpoint, authority)
   return found.token_endpoint
 }
 
