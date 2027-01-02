@@ -336,6 +336,89 @@ describe("the journeys of lyro-e2e", { concurrency: 4 }, () => {
   })
 })
 
+describe("the pages of the journeys", () => {
+  test("wait for the scripts of a page, and for nothing else", async () => {
+    const { write, run, part } = createApp("page-load")
+    write(`
+      const open = async (page, load, script) => {
+        await page.route("**/page?*", (route) =>
+          route.fulfill({ contentType: "text/html", body: "<body><script>" + script + "</script>" }))
+        const start = performance.now()
+        await load()
+        return performance.now() - start
+      }
+      const first = 'import("/3.js")'
+      const serveModules = (page) => page.route(/\\/\\d\\.js$/, async (route) => {
+        const left = Number(new URL(route.request().url()).pathname[1])
+        await sleep(700)
+        await route.fulfill({
+          contentType: "text/javascript",
+          body: left ? 'import("/' + (left - 1) + '.js")' : 'document.body.append("Loaded")',
+        })
+      })
+      const expectLoaded = (page) => expect(page.getByText("Loaded")).toBeVisible({ timeout: 100 })
+
+      test("modules imported one after the other", async ({ page }) => {
+        await serveModules(page)
+        await open(page, () => page.goto("/page?"), first)
+        await expectLoaded(page)
+        await page.reload()
+        await expectLoaded(page)
+      })
+      test("a first module asked after the load", async ({ page }) => {
+        await serveModules(page)
+        const late = 'addEventListener("load", () => setTimeout(() => import("/0.js"), 200))'
+        await open(page, () => page.goto("/page?"), late)
+        await expectLoaded(page)
+      })
+      test("a module the page asks for before its first script", async ({ page }) => {
+        await page.route("**/early.js", async (route) => {
+          await sleep(1500)
+          await route.fulfill({ contentType: "text/javascript", body: 'document.body.append("Loaded")' })
+        })
+        await page.route("**/early", (route) => route.fulfill({
+          contentType: "text/html",
+          body: '<link rel="modulepreload" href="/early.js"><body><script>' +
+            'addEventListener("load", () => setTimeout(() => import("/early.js"), 100))</script>',
+        }))
+        await page.goto("/early")
+        await expectLoaded(page)
+      })
+      test("a module that outlasts a change of address", async ({ page }) => {
+        await serveModules(page)
+        const moved = 'setTimeout(() => history.pushState(null, "", "/moved"), 300)'
+        await open(page, () => page.goto("/page?"), 'import("/0.js");' + moved)
+        await expectLoaded(page)
+        expect(new URL(page.url()).pathname).toBe("/moved")
+      })
+      test("a call that never ends", async ({ page }) => {
+        await page.route("**/never", () => {})
+        expect(await open(page, () => page.goto("/page?"), 'fetch("/never")')).toBeLessThan(5000)
+      })
+      test("a script an empty page interrupts", async ({ page }) => {
+        await page.route("**/never.js", () => {})
+        await open(page, () => page.goto("/page?"), "")
+        await page.evaluate(() => void import("/never.js").catch(() => {}))
+        const start = performance.now()
+        await page.goto("about:blank")
+        expect(performance.now() - start).toBeLessThan(5000)
+      })
+      test("a script an earlier page left", async ({ page }) => {
+        await page.route("**/never.js", () => {})
+        const leave = async () => {
+          const left = page.waitForRequest("**/never.js")
+          await Promise.all([left.then(() => page.evaluate(() => { location.href = "/" })), page.goto("/page?")])
+        }
+        expect(await open(page, leave, 'import("/never.js")')).toBeLessThan(5000)
+      })
+    `)
+    const { code, output } = await run("", "--journeys")
+    assert.equal(code, 0, output)
+    const statuses = Object.values(statusesOf(part("journeys-1")))
+    assert.deepEqual(statuses, Array(7).fill("passed"))
+  })
+})
+
 describe("the journeys of lyro-e2e, as Playwright and GitHub have them", () => {
   test("run once each, whatever their names and groups", async () => {
     const { app, write, run, part } = createApp("identity")

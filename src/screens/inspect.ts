@@ -137,6 +137,50 @@ interface Loaders {
 }
 
 const readPage = ({ loaders, spinner, toast, wanted }: Loaders) => {
+  /**
+   * Whether nobody can see a loader, for sure. In doubt it counts: a picture must not come too
+   * early. A box without a size proves nothing: it may be drawn by its border, or about to open.
+   */
+  const isHidden = (loader: Element) => {
+    const parts = [loader, ...loader.querySelectorAll("*")]
+    const around: Element[] = []
+    for (let part: Element | null = loader; part; part = part.parentElement)
+      around.push(part)
+    const styles = parts.flatMap((part) =>
+      [null, "::before", "::after"].map((pseudo) =>
+        getComputedStyle(part, pseudo),
+      ),
+    )
+    const willChange = (element: Element, property: RegExp) =>
+      element
+        .getAnimations()
+        .some(
+          ({ playState, effect }) =>
+            playState !== "finished" &&
+            effect instanceof KeyframeEffect &&
+            effect
+              .getKeyframes()
+              .some((frame) =>
+                Object.keys(frame).some((name) => property.test(name)),
+              ),
+        )
+    if (
+      styles.every(({ visibility }) => visibility !== "visible") &&
+      ![...around, ...parts].some((part) => willChange(part, /^visibility$/))
+    )
+      return true
+
+    return around.some((element) => {
+      const style = getComputedStyle(element)
+      if (style.display === "none") return true
+      return (
+        style.opacity === "0" &&
+        // Its opacity does not apply.
+        style.display !== "contents" &&
+        !willChange(element, /^opacity$/)
+      )
+    })
+  }
   const onScreen = (element: Element) => {
     const { top, bottom } = element.getBoundingClientRect()
     return bottom >= 0 && top <= innerHeight
@@ -166,7 +210,8 @@ const readPage = ({ loaders, spinner, toast, wanted }: Loaders) => {
   const loading = [
     ...document.querySelectorAll(loaders),
     ...spinners.filter((bar) => wanted || !timeLeft(bar)),
-  ]
+    // One that stays mounted out of sight has nothing left to load.
+  ].filter((loader) => wanted || !isHidden(loader))
   return {
     html: document.body.innerHTML.length,
     text: document.body.innerText.trim().length,
@@ -260,7 +305,7 @@ export const readComponents = (page: Page) =>
           (inner ? nameOf(inner) : "")
         ).replace(/\$\d+$/, "")
       }
-      const fiberOf = (element: Element, prefix: string) => {
+      const fiberOf = (element: Node, prefix: string) => {
         const key = Object.keys(element).find((name) => name.startsWith(prefix))
         return key
           ? ((element as unknown as Record<string, Fiber>)[key] ?? null)
@@ -284,7 +329,8 @@ export const readComponents = (page: Page) =>
             return true
         return false
       }
-      const container = [...document.querySelectorAll("*")]
+      // An app that renders the whole document has it as its container.
+      const container = [document, ...document.querySelectorAll("*")]
         .map((element) => fiberOf(element, "__reactContainer$"))
         .find((fiber) => fiber !== null)
       // The container keeps the first of React's two trees; its root says which one is on screen.
