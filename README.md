@@ -923,6 +923,7 @@ POOL_KEY="a key"
 
 The app and the journeys find them as variables. The file of the nightly is the same with or without the secret: one that is absent or empty changes nothing.
 
+- **Put credentials only in it, never ordinary settings** such as `LOCALE=en` or `PORT=3000`. Each value is replaced by `***` everywhere in the report, and refused in the name of a picture, however short it is.
 - Only the step that runs the app and the journeys has them: not the installation, the screens, the uploads or the report.
 - The lines are read as data, and no shell runs them. GitHub hides each value in the log, from before any code or script of the project runs.
 - **No file the nightly publishes has a value in clear.** It publishes the results, the logs of the app, and the pictures of broken screens and of changes. The texts show `***` in place of each value, also where it is escaped for JSON or an address. As for the names of files, `picture` refuses a name, or a feature, with a value in it, and the log of a service with such a name gets a number instead.

@@ -18,8 +18,8 @@ interface Diagnostic {
 const UNUSED_DIRECTIVE = /^Unused \S+-disable/
 
 /**
- * All that a project's Oxlint reports in a folder, without the list of exceptions. It throws when
- * Oxlint could not read or check every file.
+ * All that the rules of a project's Oxlint report in a folder, without the list of exceptions. It
+ * throws when Oxlint could not read or check every file.
  */
 export const runOxlint = async (
   project: string,
@@ -48,7 +48,7 @@ export const runOxlint = async (
       failures.map((one) => `${one.filename}: ${one.message}`).join("\n"),
     )
   if (code !== 0 && !(code === 1 && found.length > 0)) throw stopped(output)
-  return found
+  return found.filter(({ code: rule }) => rule)
 }
 
 /** What `answers-from-fixtures` refuses in each of these files, and where. */

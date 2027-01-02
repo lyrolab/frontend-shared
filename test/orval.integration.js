@@ -504,7 +504,9 @@ export const me = (overrides: Partial<MeDto> = {}): MeDto => ({
     const totals = (from) => from.match(/\d+ of \d+ handlers$/gm)
     assert.deepEqual(totals(again), totals(output))
   })
+})
 
+describe("lyro-orval rewrite, of one file", () => {
   test("lists an answer written outside of its handler, and calls nothing of its file done", () => {
     const loose = "test/loose.ts"
     write(
@@ -528,6 +530,35 @@ server.use(getNotesControllerFindMockHandler(accepted))
         ?.startsWith(`  ${loose}:${line}  Do not write an answer here.`),
       result.output,
     )
+  })
+
+  test("leaves a file it has nothing to change in as it is, to the byte", () => {
+    const plain = "test/plain.ts"
+    const text = `export const plain  =  "no import, and not formatted"`
+    write(plain, text)
+    assert.equal(lyroOrval("rewrite", plain).status, 0)
+    assert.equal(read(plain), text)
+    rmSync(join(web, plain))
+  })
+
+  test("does not take a comment that disables nothing for an answer", () => {
+    const unused = "test/unused.ts"
+    write(
+      unused,
+      `// oxlint-disable-next-line no-debugger\n${IMPORTS}server.use(http.get("*/api/v1/me", () => HttpResponse.error()))\n`,
+    )
+    // The real one, told to report such comments.
+    const oxlint = "node_modules/.bin/oxlint"
+    write(
+      oxlint,
+      `#!/bin/sh\nexec "${join(root, "node_modules/.bin/oxlint")}" --report-unused-disable-directives "$@"\n`,
+    )
+    chmodSync(join(web, oxlint), 0o755)
+    const { output } = lyroOrval("rewrite", unused)
+    rmSync(join(web, oxlint))
+    rmSync(join(web, unused))
+    assert.match(output, /^Done: 1 of 1 /m)
+    assert.doesNotMatch(output, /Outside of any handler/)
   })
 
   test("stops before it writes when Oxlint cannot read a file, or fails", () => {

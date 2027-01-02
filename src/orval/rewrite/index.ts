@@ -106,7 +106,7 @@ const writeDraft = (project: ReturnType<typeof openProject>, draft: Draft) => {
     return `\nimport { ${[...specifiers].join(", ")} } from "${specifier}"`
   })
   const at = source.statements.findLast(ts.isImportDeclaration)?.getEnd() ?? 0
-  if (at === 0) lines.push("\n")
+  if (at === 0 && lines.length > 0) lines.push("\n")
   const unit: Unit = { at, what: IMPORTS, answers: [] }
   return applyEdits(source.text, [
     ...edits,
