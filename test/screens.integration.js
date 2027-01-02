@@ -146,9 +146,19 @@ test("what the page does last is in its picture", () => {
   assert.match(lab("held").text, /Held menu/)
 })
 
+test("a loader nobody can see leaves the page finished", () => {
+  assert.deepEqual(all.shot("lab.loaded.phone.en").problems, [])
+})
+
+test("an app that renders the whole document has its components read", () => {
+  assert.deepEqual(all.shot("lab.document.phone.en").components, [
+    "DocumentPage",
+  ])
+})
+
 test("a page that draws lots draws the same ones each time", () => {
   const drawn = all.report.shots
-    .filter(({ section }) => section === "lab")
+    .filter(({ path }) => path.startsWith("/lab/"))
     .map(({ text }) => /Drawn (\S+)/.exec(text)?.[1])
   assert.ok(Number(drawn[0]) > 0)
   assert.equal(new Set(drawn).size, 1)

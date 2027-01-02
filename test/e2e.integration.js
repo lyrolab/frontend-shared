@@ -299,6 +299,56 @@ describe("the journeys of lyro-e2e", { concurrency: 4 }, () => {
     })
   })
 
+  test("wait for the scripts of a page, and for nothing else", async () => {
+    const { write, run, part } = createApp("page-load")
+    write(`
+      const open = async (page, load, script) => {
+        await page.route("**/page?*", (route) =>
+          route.fulfill({ contentType: "text/html", body: "<body><script>" + script + "</script>" }))
+        const start = performance.now()
+        await load()
+        return performance.now() - start
+      }
+      const first = 'import("/3.js")'
+      const serveModules = (page) => page.route(/\\/\\d\\.js$/, async (route) => {
+        const left = Number(new URL(route.request().url()).pathname[1])
+        await sleep(700)
+        await route.fulfill({
+          contentType: "text/javascript",
+          body: left ? 'import("/' + (left - 1) + '.js")' : 'document.body.append("Loaded")',
+        })
+      })
+      const expectLoaded = (page) => expect(page.getByText("Loaded")).toBeVisible({ timeout: 100 })
+
+      test("modules imported one after the other", async ({ page }) => {
+        await serveModules(page)
+        await open(page, () => page.goto("/page?"), first)
+        await expectLoaded(page)
+        await page.reload()
+        await expectLoaded(page)
+      })
+      test("a call that never ends", async ({ page }) => {
+        await page.route("**/never", () => {})
+        expect(await open(page, () => page.goto("/page?"), 'fetch("/never")')).toBeLessThan(5000)
+      })
+      test("a script an earlier page left", async ({ page }) => {
+        await page.route("**/never.js", () => {})
+        const leave = async () => {
+          const left = page.waitForRequest("**/never.js")
+          await Promise.all([left.then(() => page.evaluate(() => { location.href = "/" })), page.goto("/page?")])
+        }
+        expect(await open(page, leave, 'import("/never.js")')).toBeLessThan(5000)
+      })
+    `)
+    const { code, output } = await run("", "--journeys")
+    assert.equal(code, 0, output)
+    assert.deepEqual(Object.values(statusesOf(part("journeys-1"))), [
+      "passed",
+      "passed",
+      "passed",
+    ])
+  })
+
   test("that were planned all have a result", async () => {
     const { write, run, part } = createApp("planned")
     write(`

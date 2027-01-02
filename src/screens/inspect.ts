@@ -137,6 +137,7 @@ interface Loaders {
 }
 
 const readPage = ({ loaders, spinner, toast, wanted }: Loaders) => {
+  const shows = (window as unknown as { screensShows: Shows }).screensShows
   const onScreen = (element: Element) => {
     const { top, bottom } = element.getBoundingClientRect()
     return bottom >= 0 && top <= innerHeight
@@ -166,7 +167,8 @@ const readPage = ({ loaders, spinner, toast, wanted }: Loaders) => {
   const loading = [
     ...document.querySelectorAll(loaders),
     ...spinners.filter((bar) => wanted || !timeLeft(bar)),
-  ]
+    // One that stays mounted out of sight has nothing left to load.
+  ].filter((loader) => wanted || shows(loader))
   return {
     html: document.body.innerHTML.length,
     text: document.body.innerText.trim().length,
@@ -260,7 +262,7 @@ export const readComponents = (page: Page) =>
           (inner ? nameOf(inner) : "")
         ).replace(/\$\d+$/, "")
       }
-      const fiberOf = (element: Element, prefix: string) => {
+      const fiberOf = (element: Node, prefix: string) => {
         const key = Object.keys(element).find((name) => name.startsWith(prefix))
         return key
           ? ((element as unknown as Record<string, Fiber>)[key] ?? null)
@@ -284,7 +286,8 @@ export const readComponents = (page: Page) =>
             return true
         return false
       }
-      const container = [...document.querySelectorAll("*")]
+      // An app that renders the whole document has it as its container.
+      const container = [document, ...document.querySelectorAll("*")]
         .map((element) => fiberOf(element, "__reactContainer$"))
         .find((fiber) => fiber !== null)
       // The container keeps the first of React's two trees; its root says which one is on screen.

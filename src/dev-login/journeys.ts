@@ -17,7 +17,7 @@ export interface DevLoginFixtures {
 }
 
 // Written out: the inferred type names a package that only `@playwright/test` depends on.
-type JourneyTest = TestType<
+export type JourneyTest = TestType<
   PlaywrightTestArgs & PlaywrightTestOptions & DevLoginFixtures,
   PlaywrightWorkerArgs & PlaywrightWorkerOptions
 >

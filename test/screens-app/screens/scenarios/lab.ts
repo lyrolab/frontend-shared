@@ -24,6 +24,8 @@ export default sectionsOf<"en", "phone" | "desktop">()("lab", {
     ...at("held"),
     act: ({ hold, page }) => hold(page.getByText("Hold here")),
   },
+  loaded: at("loaded"),
+  document: { path: "/document", viewports: ["phone"] },
   skeleton: { ...at("skeleton"), expects: "loading" },
   toast: at("toast"),
   "toast-beside": at("toast-beside"),

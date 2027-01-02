@@ -5,6 +5,7 @@ import { Carousel } from "../components/Carousel"
 import { FoldedMenu } from "../components/FoldedMenu"
 import { FooterMenu } from "../components/FooterMenu"
 import { HeldMenu } from "../components/HeldMenu"
+import { HiddenLoaders } from "../components/HiddenLoaders"
 import { LateModal } from "../components/LateModal"
 import { LateSkeleton } from "../components/LateSkeleton"
 import { MovingBar } from "../components/MovingBar"
@@ -34,6 +35,7 @@ export const LabPage = ({ name }: { name: string }) => {
       {name === "plain" && <PlainModal />}
       {name === "carousel" && <Carousel />}
       {name === "held" && <HeldMenu />}
+      {name === "loaded" && <HiddenLoaders />}
       {name === "skeleton" && <LateSkeleton />}
       {name.startsWith("toast") && <Toast beside={name === "toast-beside"} />}
       {name === "stuck" && <StuckSpinner />}
