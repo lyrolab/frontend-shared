@@ -150,6 +150,14 @@ test("a loader nobody can see leaves the page finished", () => {
   assert.deepEqual(all.shot("lab.loaded.phone.en").problems, [])
 })
 
+test("a loader that can be seen is waited for, however it is drawn", () => {
+  for (const kind of ["pseudo", "line", "contents", "late"]) {
+    const { text, problems } = all.shot(`lab.seen-${kind}.phone.en`)
+    assert.match(text, /All your notes/, kind)
+    assert.deepEqual(problems, [], kind)
+  }
+})
+
 test("an app that renders the whole document has its components read", () => {
   assert.deepEqual(all.shot("lab.document.phone.en").components, [
     "DocumentPage",

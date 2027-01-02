@@ -137,7 +137,65 @@ interface Loaders {
 }
 
 const readPage = ({ loaders, spinner, toast, wanted }: Loaders) => {
-  const shows = (window as unknown as { screensShows: Shows }).screensShows
+  /** Whether nobody can see a loader, for sure. In doubt it counts: a picture must not come too early. */
+  const isHidden = (loader: Element) => {
+    const parts = [loader, ...loader.querySelectorAll("*")]
+    const around: Element[] = []
+    for (let part: Element | null = loader; part; part = part.parentElement)
+      around.push(part)
+    const styles = parts.flatMap((part) =>
+      [null, "::before", "::after"].map((pseudo) =>
+        getComputedStyle(part, pseudo),
+      ),
+    )
+    const willChange = (element: Element, property: RegExp) =>
+      element
+        .getAnimations()
+        .some(
+          ({ playState, effect }) =>
+            playState !== "finished" &&
+            effect instanceof KeyframeEffect &&
+            effect
+              .getKeyframes()
+              .some((frame) =>
+                Object.keys(frame).some((name) => property.test(name)),
+              ),
+        )
+    if (
+      styles.every(({ visibility }) => visibility !== "visible") &&
+      ![...around, ...parts].some((part) => willChange(part, /^visibility$/))
+    )
+      return true
+
+    /** Whether an element folded to nothing holds the whole loader, which nothing positioned leaves. */
+    const folds = (
+      element: Element,
+      { overflowX, overflowY }: CSSStyleDeclaration,
+    ) => {
+      const cuts = /hidden|auto|scroll/
+      // What the body cuts, the window cuts in its place.
+      if (!(element instanceof HTMLElement) || element.contains(document.body))
+        return false
+      const inside = around.slice(0, around.indexOf(element))
+      return (
+        ((cuts.test(overflowX) && element.clientWidth === 0) ||
+          (cuts.test(overflowY) && element.clientHeight === 0)) &&
+        !willChange(element, /width|height|size/i) &&
+        [...styles, ...inside.map((part) => getComputedStyle(part))].every(
+          ({ position }) => !/absolute|fixed/.test(position),
+        )
+      )
+    }
+    return around.some((element) => {
+      const style = getComputedStyle(element)
+      if (style.display === "none") return true
+      // Neither its opacity nor its overflow applies.
+      if (style.display === "contents") return false
+      if (style.opacity === "0" && !willChange(element, /^opacity$/))
+        return true
+      return style.display !== "inline" && folds(element, style)
+    })
+  }
   const onScreen = (element: Element) => {
     const { top, bottom } = element.getBoundingClientRect()
     return bottom >= 0 && top <= innerHeight
@@ -168,7 +226,7 @@ const readPage = ({ loaders, spinner, toast, wanted }: Loaders) => {
     ...document.querySelectorAll(loaders),
     ...spinners.filter((bar) => wanted || !timeLeft(bar)),
     // One that stays mounted out of sight has nothing left to load.
-  ].filter((loader) => wanted || shows(loader))
+  ].filter((loader) => wanted || !isHidden(loader))
   return {
     html: document.body.innerHTML.length,
     text: document.body.innerText.trim().length,

@@ -327,9 +327,30 @@ describe("the journeys of lyro-e2e", { concurrency: 4 }, () => {
         await page.reload()
         await expectLoaded(page)
       })
+      test("a first module asked after the load", async ({ page }) => {
+        await serveModules(page)
+        const late = 'addEventListener("load", () => setTimeout(() => import("/0.js"), 200))'
+        await open(page, () => page.goto("/page?"), late)
+        await expectLoaded(page)
+      })
+      test("a module that outlasts a change of address", async ({ page }) => {
+        await serveModules(page)
+        const moved = 'setTimeout(() => history.pushState(null, "", "/moved"), 300)'
+        await open(page, () => page.goto("/page?"), 'import("/0.js");' + moved)
+        await expectLoaded(page)
+        expect(new URL(page.url()).pathname).toBe("/moved")
+      })
       test("a call that never ends", async ({ page }) => {
         await page.route("**/never", () => {})
         expect(await open(page, () => page.goto("/page?"), 'fetch("/never")')).toBeLessThan(5000)
+      })
+      test("a script an empty page interrupts", async ({ page }) => {
+        await page.route("**/never.js", () => {})
+        await open(page, () => page.goto("/page?"), "")
+        await page.evaluate(() => void import("/never.js").catch(() => {}))
+        const start = performance.now()
+        await page.goto("about:blank")
+        expect(performance.now() - start).toBeLessThan(5000)
       })
       test("a script an earlier page left", async ({ page }) => {
         await page.route("**/never.js", () => {})
@@ -342,11 +363,8 @@ describe("the journeys of lyro-e2e", { concurrency: 4 }, () => {
     `)
     const { code, output } = await run("", "--journeys")
     assert.equal(code, 0, output)
-    assert.deepEqual(Object.values(statusesOf(part("journeys-1"))), [
-      "passed",
-      "passed",
-      "passed",
-    ])
+    const statuses = Object.values(statusesOf(part("journeys-1")))
+    assert.deepEqual(statuses, Array(6).fill("passed"))
   })
 
   test("that were planned all have a result", async () => {

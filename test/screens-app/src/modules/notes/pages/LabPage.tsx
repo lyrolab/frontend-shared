@@ -10,6 +10,7 @@ import { LateModal } from "../components/LateModal"
 import { LateSkeleton } from "../components/LateSkeleton"
 import { MovingBar } from "../components/MovingBar"
 import { PlainModal } from "../components/PlainModal"
+import { SeenLoader } from "../components/SeenLoader"
 import { SideDrawer } from "../components/SideDrawer"
 import { StuckSpinner } from "../components/StuckSpinner"
 import { Toast } from "../components/Toast"
@@ -36,6 +37,7 @@ export const LabPage = ({ name }: { name: string }) => {
       {name === "carousel" && <Carousel />}
       {name === "held" && <HeldMenu />}
       {name === "loaded" && <HiddenLoaders />}
+      {name.startsWith("seen-") && <SeenLoader kind={name.slice(5)} />}
       {name === "skeleton" && <LateSkeleton />}
       {name.startsWith("toast") && <Toast beside={name === "toast-beside"} />}
       {name === "stuck" && <StuckSpinner />}
