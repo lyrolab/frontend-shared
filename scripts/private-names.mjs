@@ -91,44 +91,66 @@ function hasCommit(root, revision) {
   }
 }
 
-const remoteBranch = (name) => `refs/remotes/origin/${name}`
+const failure = (code) => Object.assign(new Error(), { code })
 
-// The commits to check are those of `tip` that none of `known` has.
-function commitRange(event) {
-  if (event.pull_request) {
-    const { base, head } = event.pull_request
-    if (!base || !head) return undefined
-    // The branch too: the event may hold an old commit of it.
-    return { tip: head.sha, known: [base.sha, remoteBranch(base.ref)] }
-  }
-  if (!event.after) return undefined
-  const defaultBranch = event.repository?.default_branch
-  const isDefaultBranch = event.ref === `refs/heads/${defaultBranch}`
-  return {
-    tip: event.after,
-    known: isDefaultBranch
-      ? [event.before]
-      : [event.before, remoteBranch(defaultBranch)],
+const isPullRequest = ({ name, payload }) =>
+  name.startsWith("pull_request") || Boolean(payload.pull_request)
+
+function requireText(...values) {
+  if (!values.every((value) => value && typeof value === "string")) {
+    throw failure("INCOMPLETE_EVENT")
   }
 }
 
-function readCommits(root, { tip, known }) {
+function pullRequestTitle(event) {
+  if (!isPullRequest(event)) return ""
+  const title = event.payload.pull_request?.title
+  requireText(title)
+  return title
+}
+
+// The commits to check are those of `tip` that `known` does not have. Both come from the event: a
+// branch may move before the check runs, and then hide the commits it has received.
+function commitRange(root, { name, payload }) {
+  if (isPullRequest({ name, payload })) {
+    const tip = payload.pull_request?.head?.sha
+    const known = payload.pull_request?.base?.sha
+    requireText(tip, known)
+    return { tip, known }
+  }
+  if (name !== "push") return undefined
+
+  const { ref, before, after, repository } = payload
+  const defaultBranch = repository?.default_branch
+  requireText(ref, before, after, defaultBranch)
+  if (hasCommit(root, before)) return { tip: after, known: before }
+  // A new branch has no commit before the push, and a rewritten one has lost it.
+  const remoteDefault = `refs/remotes/origin/${defaultBranch}`
+  const hasKnown =
+    ref !== `refs/heads/${defaultBranch}` && hasCommit(root, remoteDefault)
+  return { tip: after, known: hasKnown ? remoteDefault : undefined }
+}
+
+function readCommits(root, event) {
+  const range = commitRange(root, event)
+  if (!range) return []
+  const { tip, known } = range
   const isShallow =
     git(root, "rev-parse", "--is-shallow-repository").trim() === "true"
-  if (isShallow || !hasCommit(root, tip)) {
-    throw Object.assign(new Error(), { code: "INCOMPLETE_HISTORY" })
+  if (
+    isShallow ||
+    !hasCommit(root, tip) ||
+    (known && !hasCommit(root, known))
+  ) {
+    throw failure("INCOMPLETE_HISTORY")
   }
-  // A new branch has no commit before the push, and a rewritten one has lost it: leaving it out
-  // checks more commits, never fewer.
-  const present = known.filter((revision) => hasCommit(root, revision))
   return git(
     root,
     "log",
     "-z",
     "--format=tformat:%H%n%an%n%ae%n%cn%n%ce%n%B",
     tip,
-    "--not",
-    ...present,
+    ...(known ? ["--not", known] : []),
     "--",
   )
     .split("\0")
@@ -167,14 +189,11 @@ const printable = (path) => path.replace(/\p{Cc}/gu, "?")
 export function findPrivateNames({ root, event, names, allowed }) {
   const places = []
   const isPrivate = (text) => containsName(text, names, allowed)
-  if (isPrivate(event.pull_request?.title ?? "")) {
+  if (isPrivate(pullRequestTitle(event))) {
     places.push("the pull request's title")
   }
 
-  const range = commitRange(event)
-  for (const { sha, people, message } of range
-    ? readCommits(root, range)
-    : []) {
+  for (const { sha, people, message } of readCommits(root, event)) {
     for (const [field, value] of Object.entries(people)) {
       if (isPrivate(value)) places.push(`commit ${sha}, ${field}`)
     }
@@ -202,20 +221,26 @@ export function findPrivateNames({ root, event, names, allowed }) {
   return places
 }
 
-const readEvent = (path) => (path ? JSON.parse(readFileSync(path, "utf8")) : {})
+const readEvent = ({
+  GITHUB_EVENT_NAME: name = "",
+  GITHUB_EVENT_PATH: path,
+}) => ({
+  name,
+  payload: path ? JSON.parse(readFileSync(path, "utf8")) : {},
+})
 
 function main() {
   const names = parseNames(process.env.PRIVATE_NAMES)
   if (names.length === 0) {
     console.log(
-      "::notice::PRIVATE_NAMES is not available to this run: nothing was checked.",
+      "::warning::PRIVATE_NAMES is not available to this run: nothing was checked.",
     )
     return
   }
 
   const places = findPrivateNames({
     root: resolve(process.argv[2] ?? "."),
-    event: readEvent(process.env.GITHUB_EVENT_PATH),
+    event: readEvent(process.env),
     names,
     allowed: allowedNames({
       repository: process.env.GITHUB_REPOSITORY,

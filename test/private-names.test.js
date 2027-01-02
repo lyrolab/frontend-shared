@@ -79,37 +79,47 @@ function commit(message, { author = SOMEONE, committer = SOMEONE } = {}) {
 const publish = (branch, sha) =>
   git("update-ref", `refs/remotes/origin/${branch}`, sha)
 
-const pullRequest = (base, head) =>
-  JSON.stringify({
+const pullRequest = (base, head, title = "feat: add a page") => ({
+  name: "pull_request",
+  payload: {
     pull_request: {
-      title: "feat: add a page",
+      title,
       base: { sha: base, ref: "main" },
       head: { sha: head },
     },
-  })
+  },
+})
 
 const NO_COMMIT = "0".repeat(40)
 
-const push = (before, after, branch = "main") =>
-  JSON.stringify({
+const push = (before, after, branch = "main") => ({
+  name: "push",
+  payload: {
     ref: `refs/heads/${branch}`,
     before,
     after,
     repository: { default_branch: "main" },
-  })
+  },
+})
 
 function check({
   names = NAMES,
-  title = "feat: add a page",
+  title,
   event,
   repository = "someone/website",
   allowed = "",
   directory = root,
 } = {}) {
+  if (!event) {
+    const head = commit("chore: a commit")
+    event = pullRequest(head, head, title)
+  }
   const eventPath = join(dir, "event.json")
   writeFileSync(
     eventPath,
-    event ?? JSON.stringify({ action: "opened", pull_request: { title } }),
+    typeof event.payload === "string"
+      ? event.payload
+      : JSON.stringify(event.payload),
   )
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
@@ -119,6 +129,7 @@ function check({
       timeout: 10_000,
       env: {
         PATH: process.env.PATH,
+        GITHUB_EVENT_NAME: event.name,
         GITHUB_EVENT_PATH: eventPath,
         PRIVATE_NAMES: names,
         GITHUB_REPOSITORY: repository,
@@ -252,12 +263,14 @@ test("without the secret, the check says so and passes", () => {
   for (const names of ["", " \n"]) {
     const { status, output } = check({ names })
     assert.equal(status, 0)
-    assert.match(output, /nothing was checked/)
+    assert.match(output, /^::warning::.*nothing was checked/m)
   }
 })
 
 test("a crash fails without the message of its error", () => {
-  const { status, output } = check({ event: "zorblax" })
+  const { status, output } = check({
+    event: { name: "push", payload: "{zorblax" },
+  })
   assert.equal(status, 1)
   assert.match(output, /could not finish \(SyntaxError\)/)
 
@@ -359,14 +372,46 @@ test("an allowed name is allowed in commits", () => {
   assert.equal(check({ event, allowed: "zorblax" }).status, 0)
 })
 
-test("the commits that the base branch has are not the pull request's", () => {
+test("commits stay checked after the default branch receives them", () => {
   const base = commit("first")
-  const merged = commit("feat: zorblax")
+  const named = commit("feat: zorblax")
   const head = commit("feat: a page")
-  const event = pullRequest(base, head)
-  assert.equal(check({ event }).status, 1)
-  publish("main", merged)
-  assert.equal(check({ event }).status, 0)
+  publish("main", head)
+  for (const event of [pullRequest(base, head), push(base, head, "page")]) {
+    const { status, output } = check({ event })
+    assert.equal(status, 1)
+    assert.match(output, new RegExp(`^- commit ${named}, line 1 of`, "m"))
+  }
+})
+
+test("an event without its title or commits fails", () => {
+  const head = commit("first")
+  const without = (event, remove) => {
+    const copy = structuredClone(event)
+    remove(copy.payload)
+    return copy
+  }
+  const opened = pullRequest(head, head)
+  const pushed = push(head, head)
+  for (const event of [opened, pushed]) {
+    assert.equal(check({ event }).status, 0)
+  }
+  for (const event of [
+    { name: "pull_request", payload: {} },
+    { name: "push", payload: {} },
+    without(opened, (payload) => delete payload.pull_request.title),
+    without(opened, (payload) => delete payload.pull_request.head),
+    without(opened, (payload) => delete payload.pull_request.head.sha),
+    without(opened, (payload) => delete payload.pull_request.base),
+    without(pushed, (payload) => delete payload.ref),
+    without(pushed, (payload) => delete payload.before),
+    without(pushed, (payload) => delete payload.after),
+    without(pushed, (payload) => delete payload.repository),
+  ]) {
+    const { status, output } = check({ event })
+    assert.equal(status, 1, JSON.stringify(event))
+    assert.match(output, /could not finish \(INCOMPLETE_EVENT\)/)
+  }
 })
 
 test("a push is checked from the commit before it", () => {
@@ -418,9 +463,17 @@ test("a history that misses commits fails, and is not needed without one", () =>
     assert.equal(status, 1)
     assert.match(output, /could not finish \(INCOMPLETE_HISTORY\)/)
   }
-  assert.equal(check({ directory: shallow }).status, 0)
+  const scheduled = { name: "schedule", payload: {} }
+  assert.equal(check({ event: scheduled, directory: shallow }).status, 0)
 
-  const unknown = check({ event: pullRequest(base, "1".repeat(40)) })
-  assert.equal(unknown.status, 1)
-  assert.match(unknown.output, /could not finish \(INCOMPLETE_HISTORY\)/)
+  const unknown = "1".repeat(40)
+  for (const event of [
+    pullRequest(base, unknown),
+    pullRequest(unknown, head),
+    push(base, unknown),
+  ]) {
+    const { status, output } = check({ event })
+    assert.equal(status, 1)
+    assert.match(output, /could not finish \(INCOMPLETE_HISTORY\)/)
+  }
 })

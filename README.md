@@ -989,13 +989,16 @@ jobs:
   file when its path is what matches. To find file number 12, check out the searched commit
   (`refs/pull/<number>/merge` for a pull request) and run `git ls-files | sed -n 12p`. For a commit,
   it gives the hash and the field or the line of the message: amend or rebase to change it.
-- **A push is checked from the commit before it.** A new or rewritten branch is checked from the
-  default branch, and a new or rewritten default branch from its first commit.
+- **The event gives the commits to check**: from the base to the head of the pull request, or from
+  the commit before the push to the one after it, wherever the branches are when the check runs. A
+  new or rewritten branch is checked from the default branch, and a new or rewritten default branch
+  from its first commit. The check fails with `INCOMPLETE_EVENT` when the event lacks them. Events
+  other than a pull request or a push have no commits to check, only files.
 - **The whole history is needed.** The workflow fetches it without the contents of old files. In a
   shallow checkout, the script fails with `INCOMPLETE_HISTORY` rather than skip a commit.
 - **Nothing from the pull request runs.** Its files and commits are read as UTF-8 text by the script
   on `main`.
-- **Without the secret, the check says so and passes.** GitHub gives no secret to pull requests from
+- **Without the secret, the check passes with a warning** that nothing was checked. GitHub gives no secret to pull requests from
   forks or Dependabot; the run on `main` checks them after the merge.
 
 ## Guidelines

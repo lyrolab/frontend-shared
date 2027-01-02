@@ -12,7 +12,7 @@ on:
         default: ""
     secrets:
       PRIVATE_NAMES:
-        description: One name or email address per line. Without it, the check says so and passes.
+        description: One name or email address per line. Without it, the check passes with a warning.
         required: false
 
 permissions:
