@@ -78,11 +78,9 @@ const filesOf = (features: string[]) =>
     (name) => `/features/${escapeExpression(name)}/journeys\\.spec\\.ts$`,
   )
 
-/** `variables` are those the run was given, beside `E2E_*`. */
 export const createPlaywright = (
   e2e: string,
   context: Omit<RunContext, "output">,
-  variables: string[],
   signal: AbortSignal,
 ) => {
   const command = findCommand(e2e, "playwright")
@@ -91,7 +89,9 @@ export const createPlaywright = (
     const output = folderOf(name)
     const own: [string, ...string[]] = [command, "test", ...args]
     const ended = await runCommand(
-      context.compare && !list ? await inImage(e2e, own, variables) : own,
+      context.compare && !list
+        ? await inImage(e2e, own, context.credentials)
+        : own,
       {
         cwd: e2e,
         signal,

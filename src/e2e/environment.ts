@@ -9,7 +9,7 @@ import { basename, dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { findUp } from "../dev-login/address.js"
 import { findCommand, lastLines, runCommand } from "./command.js"
-import { hideCredentials } from "./credentials.js"
+import { credentialIn, hideCredentials } from "./credentials.js"
 
 /** What `worker status --json` and `.worker/runtime.json` say, as far as a run needs it. */
 export interface WorkerStatus {
@@ -172,11 +172,13 @@ export const createEnvironment = (e2e: string, variables: string[]) => {
     /** Copies the logs of the app, which the next start empties. They are published. */
     copyLogs: (to: string) => {
       mkdirSync(to, { recursive: true })
-      for (const file of globSync(join(state, "*.log")))
+      for (const [index, file] of globSync(join(state, "*.log")).entries()) {
+        const name = basename(file)
         writeFileSync(
-          join(to, basename(file)),
+          join(to, credentialIn(name, variables) ? `${index}.log` : name),
           hideCredentials(readFileSync(file, "utf8")),
         )
+      }
     },
   }
 }

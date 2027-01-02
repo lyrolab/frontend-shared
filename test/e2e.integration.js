@@ -13,7 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { basename, delimiter, join } from "node:path"
+import { basename, delimiter, join, relative } from "node:path"
 import { after, before, describe, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
@@ -47,6 +47,17 @@ const workflow = readFileSync(
   join(root, ".github/workflows/reusable-nightly.yml"),
   "utf8",
 )
+
+/** What the nightly uploads of these results when it has `E2E_ENV`. */
+const uploadedFrom = (results) =>
+  /path: &found \|\n((?: {12}.+\n)+)/
+    .exec(workflow)[1]
+    .trim()
+    .split("\n")
+    .filter((path) => !path.includes("{{ !secrets.E2E_ENV && "))
+    .flatMap((path) =>
+      globSync(`${path.trim().replace("${{ env.RESULTS }}", results)}/**/*.*`),
+    )
 
 const apps = []
 let tarball
@@ -393,20 +404,94 @@ describe("the journeys of lyro-e2e, as Playwright and GitHub have them", () => {
       readFileSync(file, "utf8").includes("notes-pa55word")
     const results = join(app, "e2e/.results")
     assert.ok(shows(join(results, "journeys/journeys-1-journeys.json")))
-    const [, paths] = /path: &found \|\n((?: {12}.+\n)+)/.exec(workflow)
-    const files = paths
-      .trim()
-      .split("\n")
-      .filter((path) => !path.includes("{{ !secrets.E2E_ENV && "))
-      .flatMap((path) =>
-        globSync(
-          `${path.trim().replace("${{ env.RESULTS }}", results)}/**/*.*`,
-        ),
-      )
+    const files = uploadedFrom(results)
     const texts = files.map((file) => readFileSync(file, "utf8")).join("")
     assert.match(texts, /Refused \*\*\*/)
     assert.match(texts, /Refused \?password=\*\*\*/)
     assert.deepEqual(files.filter(shows), [])
+  })
+})
+
+describe("the nightly of lyro-e2e", { concurrency: 4 }, () => {
+  test("hides what E2E_ENV holds before a script of the project runs", () => {
+    const { app } = createApp("scripts")
+    const file = join(app, "package.json")
+    const manifest = JSON.parse(readFileSync(file, "utf8"))
+    Object.assign(manifest.scripts, {
+      pree2e: 'echo "The script has $E2E_ENV"',
+      e2e: "true",
+    })
+    writeFileSync(file, JSON.stringify(manifest))
+    const [, step] =
+      /name: Run the journeys\n[^]+?run: \|?\s*(pnpm [^]+?)\n {8}env:/.exec(
+        workflow,
+      )
+    const { status, stdout, stderr } = spawnSync(
+      "bash",
+      ["-eo", "pipefail", "-c", step],
+      {
+        cwd: app,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          SCRIPT: "e2e",
+          PART: "1/1",
+          GITHUB_ACTIONS: "true",
+          E2E_ENV: "NOTES_PASSWORD=notes-pa55word",
+        },
+      },
+    )
+    assert.equal(status, 0, stderr)
+    const [before, after] = stdout.split("The script has NOTES_PASSWORD")
+    assert.ok(after, stdout)
+    assert.match(before, /^::add-mask::notes-pa55word$/m)
+  })
+
+  test("gives no file a name that has what E2E_ENV holds", async () => {
+    const { app, write, start, part } = createApp("published-names")
+    // Runs what the image would run, on this machine.
+    const bin = join(app, "bin")
+    mkdirSync(bin)
+    writeFileSync(
+      join(bin, "docker"),
+      `#!/bin/sh
+      [ "$1" = info ] && exit
+      until case "$1" in mcr*) true;; *) false;; esac; do shift; done
+      shift
+      exec "$@"`,
+    )
+    chmodSync(join(bin, "docker"), 0o755)
+    const pictures = `
+      import { picture } from "@lyrolab/frontend-shared/journeys"
+      test("plain", ({ page }) => picture(page, "plain"))
+      test("named", ({ page }) => picture(page, "signed-in-" + process.env.NOTES_USER))
+      test("no name", ({ page }) => picture(page, process.env.NOTES_USER + "!"))
+    `
+    write(pictures)
+    write(pictures, "of-Backend")
+    // The name of a service, which its log has too.
+    const { code, output } = await start("", ["--journeys", "--nightly"], {
+      PATH: [bin, process.env.PATH].join(delimiter),
+      E2E_ENV: "NOTES_USER=backend",
+    }).ended
+    assert.equal(code, 1, output)
+    const { done } = part("journeys-1").journeys
+    assert.equal(done.filter(({ status }) => status === "passed").length, 1)
+    const failed = done.filter(({ status }) => status === "failed")
+    assert.equal(failed.length, 5)
+    for (const { error } of failed)
+      assert.match(error, /has the value of NOTES_USER in it/)
+    const results = join(app, "e2e/.results")
+    const files = uploadedFrom(results).map((file) => relative(results, file))
+    assert.ok(files.includes("changes/notes/plain.new.png"), files.join())
+    assert.equal(
+      files.filter((file) => /^logs.+\/\d+\.log$/.test(file)).length,
+      1,
+    )
+    assert.deepEqual(
+      files.filter((file) => /backend/i.test(file)),
+      [],
+    )
   })
 })
 

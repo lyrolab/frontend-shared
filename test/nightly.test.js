@@ -10,7 +10,7 @@ const workflow = readFileSync(
 )
 
 test("a command of the nightly fails its job, unless it ran to its end", () => {
-  const commands = [...workflow.matchAll(/^ +run: (pnpm "\$SCRIPT" .+)$/gm)]
+  const commands = [...workflow.matchAll(/(pnpm "\$SCRIPT" --.+)$/gm)]
   assert.equal(commands.length, 2)
   for (const [, command] of commands)
     for (const [ended, expected] of [

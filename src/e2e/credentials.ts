@@ -31,6 +31,14 @@ const expressionOf = (value: string) =>
     "gi",
   )
 
+/** GitHub hides what it finds in one line. */
+const linesOf = (values: string[]) =>
+  values
+    .flatMap((value) => value.split(/\r?\n/))
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .toSorted((a, b) => b.length - a.length)
+
 /**
  * Gives the run what `E2E_ENV` holds, a `.env` file in one variable, and keeps its values out of
  * GitHub's log. Returns the names of the variables.
@@ -38,12 +46,7 @@ const expressionOf = (value: string) =>
 export const takeCredentials = (): string[] => {
   const given = parseEnv(process.env.E2E_ENV ?? "") as Record<string, string>
   delete process.env.E2E_ENV
-  // GitHub hides what it finds in one line.
-  const lines = Object.values(given)
-    .flatMap((value) => value.split(/\r?\n/))
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .toSorted((a, b) => b.length - a.length)
+  const lines = linesOf(Object.values(given))
   secrets = lines.map(expressionOf)
   if (process.env.GITHUB_ACTIONS)
     for (const line of lines)
@@ -55,3 +58,11 @@ export const takeCredentials = (): string[] => {
 /** Takes those values out of a text that is published, where GitHub's masks do nothing. */
 export const hideCredentials = (text: string) =>
   secrets.reduce((hidden, secret) => hidden.replace(secret, MASK), text)
+
+/** The one of these variables whose value is in a name, which is published as it is. */
+export const credentialIn = (name: string, variables: string[]) =>
+  variables.find((variable) =>
+    linesOf([process.env[variable] ?? ""]).some((line) =>
+      expressionOf(line).test(name),
+    ),
+  )

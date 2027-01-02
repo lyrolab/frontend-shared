@@ -104,6 +104,7 @@ test("no file has the key of a paid service", () => {
 test("no file has the password of the project's account", () => {
   for (const artifact of readdirSync(folder))
     for (const file of filesOf(artifact)) {
+      assert.ok(!file.includes("notes-pa55word"), file)
       // Every way to write the password has these letters.
       assertWithout(file, "notes-pa55word")
       if (/^e2e(-account-refused)?-(part|report)/.test(artifact))

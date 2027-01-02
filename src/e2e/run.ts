@@ -33,6 +33,7 @@ Everything a run leaves is in e2e/${RESULTS}.
   --fresh       empties the data of the fakes, also when the environment already runs with them
   --nightly     runs Playwright in its Linux image, and compares the pictures with the references
   --part 2/3    only the second third of the journeys
+  --mask        only hides the values of E2E_ENV from GitHub's log
 
 pnpm e2e accept <run> [feature…]
   Makes the new pictures of a nightly the references: the number of its run, or its address.
@@ -130,8 +131,12 @@ const runFeatures = async (
         environment,
         playwright: createPlaywright(
           e2e,
-          { results, compare: compared, frontend: settings.frontend },
-          variables,
+          {
+            results,
+            compare: compared,
+            frontend: settings.frontend,
+            credentials: variables,
+          },
           signal,
         ),
         features: chosen,
@@ -167,6 +172,7 @@ const readOptions = () =>
       nightly: { type: "boolean" },
       part: { type: "string" },
       parts: { type: "string" },
+      mask: { type: "boolean" },
       help: { type: "boolean" },
     },
   })
@@ -196,6 +202,10 @@ const main = async (signal: AbortSignal): Promise<number> => {
   const cwd = process.cwd()
   if (values.help) {
     say(HELP)
+    return PASSED
+  }
+  if (values.mask) {
+    takeCredentials()
     return PASSED
   }
   if (first === "report") {

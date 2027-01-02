@@ -10,6 +10,8 @@ export interface RunContext {
   compare: boolean
   /** The service of `worker.config.mjs` the journeys open. */
   frontend: string
+  /** The names of the variables `E2E_ENV` gave. */
+  credentials: string[]
 }
 
 export const CONTEXT = "LYRO_E2E"
@@ -26,6 +28,7 @@ export const readContext = (): RunContext => {
     output: join(results, "playwright"),
     compare: false,
     frontend: "frontend",
+    credentials: [],
   }
 }
 

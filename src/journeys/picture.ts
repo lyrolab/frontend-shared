@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { readContext } from "../e2e/context.js"
+import { credentialIn } from "../e2e/credentials.js"
 import { changeFiles } from "../e2e/results.js"
 
 export interface PictureOptions {
@@ -20,13 +21,18 @@ export const picture = async (
   name: string,
   options: PictureOptions = {},
 ): Promise<void> => {
+  const info = test.info()
+  const { results, compare, credentials } = readContext()
+  const feature = basename(dirname(info.file))
+  const variable = credentialIn(`${feature}/${name}`, credentials)
+  if (variable)
+    throw new Error(
+      `The name of this picture, or of its feature, has the value of ${variable} in it, and the nightly publishes it: choose another name`,
+    )
   if (!/^[\w-]+$/.test(name))
     throw new Error(
       `${name} is not a name for a picture: use letters, digits and -`,
     )
-  const info = test.info()
-  const { results, compare } = readContext()
-  const feature = basename(dirname(info.file))
   const saved = join(results, "pictures", feature, `${name}.png`)
   await page.screenshot({
     path: saved,

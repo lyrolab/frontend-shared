@@ -106,7 +106,10 @@ jobs:
       - name: Run the journeys
         timeout-minutes: ${{ inputs.minutes }}
         working-directory: ${{ inputs.directory }}
-        run: pnpm "$SCRIPT" --journeys --nightly --part "$PART" || [ $? -eq 1 ]
+        # Hides the values of E2E_ENV before a script of the project, such as pree2e, can show them.
+        run: |
+          pnpm exec lyro-e2e --mask
+          pnpm "$SCRIPT" --journeys --nightly --part "$PART" || [ $? -eq 1 ]
         env:
           E2E_ENV: ${{ secrets.E2E_ENV }}
           PART: ${{ matrix.part }}/${{ inputs.parts }}

@@ -707,8 +707,8 @@ POOL_KEY="a key"
 The app and the journeys find them as variables. The file of the nightly is the same with or without the secret: one that is absent or empty changes nothing.
 
 - Only the step that runs the app and the journeys has them: not the installation, the screens, the uploads or the report.
-- The lines are read as data, and no shell runs them. GitHub hides each value in the log, from before any code of the project runs.
-- **No file the nightly publishes has a value in clear.** It publishes the results, the logs of the app, and the pictures of broken screens and of changes. The texts show `***` in place of each value, also where it is escaped for JSON or an address.
+- The lines are read as data, and no shell runs them. GitHub hides each value in the log, from before any code or script of the project runs.
+- **No file the nightly publishes has a value in clear.** It publishes the results, the logs of the app, and the pictures of broken screens and of changes. The texts show `***` in place of each value, also where it is escaped for JSON or an address. As for the names of files, `picture` refuses a name, or a feature, with a value in it, and the log of a service with such a name gets a number instead.
 - With `E2E_ENV`, it publishes **no trace**, as these hold what a journey typed and sent: run the feature on a laptop to get one. Playwright's own report and its `error-context.md` files are never published.
 - A picture shows what the page shows: mask a value in it with `picture`'s `mask`. Give accounts made for tests, and no key of a paid service.
 
