@@ -96,6 +96,23 @@ const sendOne = (
   }
 }
 
+/** `AbortSignal.any` is missing in Safari before 17.4 and Chrome before 116. */
+const joinSignals = (signals: AbortSignal[]): AbortSignal | undefined => {
+  if (signals.length < 2) return signals[0]
+  if ("any" in AbortSignal) return AbortSignal.any(signals)
+  const joined = new AbortController()
+  for (const signal of signals) {
+    const abort = () => joined.abort(signal.reason)
+    if (signal.aborted) abort()
+    else
+      signal.addEventListener("abort", abort, {
+        once: true,
+        signal: joined.signal,
+      })
+  }
+  return joined.signal
+}
+
 /** The function a generated client calls through: it returns the answer's data. */
 export const createRequest =
   (http: AxiosInstance) =>
@@ -114,7 +131,7 @@ export const createRequest =
       ...config,
       ...options,
       headers: joinHeaders(config.headers, options.headers),
-      signal: AbortSignal.any(signals.filter((signal) => signal !== undefined)),
+      signal: joinSignals(signals.filter((signal) => signal !== undefined)),
       adapter: sendOne(http, requestOptions),
     })
     onResponse?.(response)
