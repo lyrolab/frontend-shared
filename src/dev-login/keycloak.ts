@@ -1,5 +1,6 @@
 import {
   DevLoginError,
+  expectAllowed,
   isHttpAddress,
   isLoopback,
   messageOf,
@@ -16,17 +17,22 @@ const LOCAL_ADMIN: Credentials = { username: "admin", password: "admin" }
 export const isLocalKeycloak = (authority: string) =>
   isHttpAddress(authority) && isLoopback(authority) && REALM.test(authority)
 
-/** What exists in a realm stays there: only what an existing user has can be added or removed. */
+/** Whether a request stays in the realm, and only adds or removes what an existing user has. */
 const keepsAccounts = (method: string, realm: string, { pathname }: URL) =>
-  ["GET", "PUT"].includes(method) ||
-  (pathname.startsWith(`${realm}/`) &&
+  `${pathname}/`.startsWith(`${realm}/`) &&
+  (["GET", "PUT"].includes(method) ||
     /^\/users\/[\w-]+\/[\w-]+(?:\/|$)/.test(pathname.slice(realm.length)))
 
 /**
- * Keycloak's admin API for the realm at `authority`. Elsewhere than on this machine, it needs the
- * administrator's credentials, and neither creates nor deletes an account.
+ * Keycloak's admin API for the realm at `authority`. On another machine, it answers only for the
+ * realm that `hosted` names, needs the administrator's credentials, and neither creates nor deletes
+ * an account.
  */
-export const keycloakAdmin = (authority: string, given?: Credentials) => {
+export const keycloakAdmin = (
+  authority: string,
+  given?: Credentials,
+  hosted?: string,
+) => {
   const [, server, realm] = REALM.exec(authority) ?? []
   const isLocal = isLocalKeycloak(authority)
   const credentials = given ?? (isLocal ? LOCAL_ADMIN : undefined)
@@ -62,11 +68,12 @@ export const keycloakAdmin = (authority: string, given?: Credentials) => {
       throw new DevLoginError(
         `${authority} is not the address of a Keycloak realm`,
       )
+    expectAllowed({ authority, hosted })
     const base = new URL(`${server}/admin/realms/${realm}`)
     const url = new URL(`${base.href}${path}`)
     if (!isLocal && !keepsAccounts(method.toUpperCase(), base.pathname, url))
       throw new DevLoginError(
-        `Nothing is created or deleted at ${authority}, which is not on this machine: ${method} ${path}`,
+        `Nothing is created or deleted at ${authority}, which is not on this machine, and no other realm is reached: ${method} ${path}`,
       )
     const reply = await send(url.href, {
       method,

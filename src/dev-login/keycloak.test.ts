@@ -32,16 +32,33 @@ const someone = { username: "someone", password: "password" }
 
 const callOfPrepare = (keycloakAdminOfSite?: typeof ADMIN) => {
   const [place] = resolveSites(
-    { authority: HOSTED, clientId: "web", keycloakAdmin: keycloakAdminOfSite },
+    {
+      authority: HOSTED,
+      hosted: HOSTED,
+      clientId: "web",
+      keycloakAdmin: keycloakAdminOfSite,
+    },
     "http://localhost:5173",
   )
   return describeAccount(place!, place!.named[0]!).keycloak
 }
 
 describe("a Keycloak on another machine", () => {
+  it("receives nothing unless it is named, whoever its administrator is", async () => {
+    for (const hosted of [undefined, `${HOSTED}-2`]) {
+      const admin = keycloakAdmin(HOSTED, ADMIN, hosted)
+      for (const attempt of [
+        () => admin.call("GET", "/users"),
+        () => admin.ensureUser(someone),
+      ])
+        await expect(attempt()).rejects.toThrow("names it in `hosted`")
+    }
+    expect(sent).toEqual([])
+  })
+
   it("never receives the default administrator", async () => {
     const { call, ensureUser, createUser, deleteUser, deleteUsers } =
-      keycloakAdmin(HOSTED)
+      keycloakAdmin(HOSTED, undefined, HOSTED)
     for (const attempt of [
       () => call("GET", "/users"),
       () => callOfPrepare()("GET", "/users"),
@@ -56,7 +73,7 @@ describe("a Keycloak on another machine", () => {
   })
 
   it("keeps its accounts and gets no other, whoever asks and however it is written", async () => {
-    const admin = keycloakAdmin(HOSTED, ADMIN)
+    const admin = keycloakAdmin(HOSTED, ADMIN, HOSTED)
     for (const call of [admin.call, callOfPrepare(ADMIN)])
       for (const [method, path] of [
         ["POST", "/users"],
@@ -69,6 +86,9 @@ describe("a Keycloak on another machine", () => {
         ["POST", "/../app/users"],
         ["POST", "/../other/users/1/groups"],
         ["POST", "/partialImport"],
+        ["GET", "/../other/users"],
+        ["PUT", "/../other/users/1"],
+        ["PUT", "/../app-2/users/1"],
         ["DELETE", "/users/1"],
         ["delete", "/users/1"],
         ["DELETE", "/users/1/"],

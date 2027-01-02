@@ -35,6 +35,46 @@ export const isLoopback = (url: string): boolean => {
   )
 }
 
+const isLocal = (address: unknown) =>
+  isHttpAddress(address) && isLoopback(address)
+
+const isSame = (one: unknown, other: unknown) =>
+  isHttpAddress(one) &&
+  isHttpAddress(other) &&
+  new URL(one).href.replace(/\/$/, "") ===
+    new URL(other).href.replace(/\/$/, "")
+
+const refuse = (address: string) => {
+  // The query of a redirection holds the secrets of a sign-in.
+  const [shown] = address.split(/[?#]/)
+  throw new DevLoginError(
+    `${shown} is not on this machine, and the dev sign-in sends nothing there. Point the app and the \`authority\` of e2e/session.ts at a local Keycloak, or sign in with the app's own form. Only a server this project chose for its development accounts is allowed elsewhere: the site names it in \`hosted\`, exactly as in \`authority\`.`,
+  )
+}
+
+export interface IdentityServer {
+  authority: string
+  hosted?: string
+}
+
+/** Whether an identity server may receive anything: one on this machine, or the one its site names. */
+export const isAllowed = ({ authority, hosted }: IdentityServer) =>
+  isLocal(authority) || isSame(authority, hosted)
+
+export const expectAllowed = (server: IdentityServer) => {
+  if (!isAllowed(server)) refuse(server.authority)
+}
+
+/** Refuses an address a sign-in leads to, unless it is on this machine or at its allowed identity server. */
+export const expectOnTheWay = (address: string, authority: string) => {
+  if (isLocal(address)) return
+  if (
+    !isHttpAddress(address) ||
+    new URL(address).origin !== new URL(authority).origin
+  )
+    refuse(address)
+}
+
 // Browsers send every `*.localhost` name to this machine; not every system's resolver does.
 const lookupLoopback: LookupFunction = (_hostname, options, callback) => {
   if (options.all) callback(null, LOOPBACK)

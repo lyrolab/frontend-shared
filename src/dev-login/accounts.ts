@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import { isLocalKeycloak, keycloakAdmin } from "./keycloak.js"
 import { loanTime, MINUTE, startLoan, type Loan, type Taken } from "./loan.js"
 import { runHook } from "./hook.js"
-import { messageOf } from "./http.js"
+import { isLoopback, messageOf } from "./http.js"
 import { describeAccount, openSession } from "./openSession.js"
 import { completeAccount, type ResolvedSite } from "./sites.js"
 import type { Account } from "./types.js"
@@ -31,7 +31,7 @@ const take = async ({ site }: ResolvedSite, like: string): Promise<Taken> => {
       runHook(`\`pool.giveBack\` of ${name}`, () => pool.giveBack(account))
     return { account, giveBack }
   }
-  if (!isLocalKeycloak(authority))
+  if (!isLoopback(authority))
     throw new Error(
       `No account is created at ${authority}, which is not on this machine: give the site a pool`,
     )

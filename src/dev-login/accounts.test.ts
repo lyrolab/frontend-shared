@@ -638,7 +638,8 @@ describe("an account of newMember", () => {
     ])
       expect(isLocalKeycloak(authority)).toBe(false)
     const dev = await start(
-      `export default { authority: "https://id.example.test/realms/app", clientId }`,
+      `const hosted = "https://id.example.test/realms/app"
+      export default { authority: hosted, hosted, clientId }`,
     )
     const refused = await dev.post("/members", {})
     expect(refused.status).toBe(500)

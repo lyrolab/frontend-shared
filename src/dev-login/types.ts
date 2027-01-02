@@ -45,8 +45,14 @@ export interface Pool {
 
 /** One site: who can sign in there, and with which identity server. */
 interface CommonSite {
-  /** The identity server's address, written as the app gives it to its OIDC client. */
+  /** The identity server's address, written as the app gives it to its OIDC client. On this machine, unless `hosted` names it. */
   authority: string
+  /**
+   * The one `authority` allowed on another machine: a realm this project chose for its development
+   * accounts. Write it in full, with the reason, and never read it from the environment. Accounts
+   * are neither created nor deleted there.
+   */
+  hosted?: string
   /** The site's subdomain of the dev server's address, for an app with several sites. */
   subdomain?: string
   /** Who can sign in. `member` alone by default. */
