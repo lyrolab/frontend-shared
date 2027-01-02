@@ -1,6 +1,6 @@
 import type { RequestHandler } from "msw"
 import { globSync } from "node:fs"
-import { join, relative } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { createServer } from "vite"
 import type { ScreensConfig } from "./config.js"
 import { takeOpened } from "./opened.js"
@@ -8,11 +8,15 @@ import { standInWindow } from "./stand-ins/window.js"
 import type { MockServer, Scenario, ScreensSetup, Section } from "./scenario.js"
 import type { Shot, ShotPlan } from "./types.js"
 
+type Loaded = Section & { feature?: string }
+
 type Served = MockServer & { listHandlers: () => RequestHandler[] }
 
 const LONGEST_SETUP = 2000
 
 const STAND_INS = {
+  // A feature folder can have a copy of its own, which would not see the page a helper opens.
+  "@lyrolab/frontend-shared/screens": new URL("index.js", import.meta.url).href,
   "msw/node": new URL("stand-ins/msw-node.js", import.meta.url).href,
   vitest: new URL("stand-ins/vitest.js", import.meta.url).href,
 }
@@ -56,7 +60,7 @@ const openScenario = async (
 const createPlanner = (
   config: ScreensConfig,
   setup: ScreensSetup,
-  sections: Section[],
+  sections: Loaded[],
 ) => {
   // The handlers live in one shared server, so scenarios set themselves up one at a time.
   let turn: Promise<unknown> = Promise.resolve()
@@ -71,7 +75,7 @@ const createPlanner = (
   const suffixOf = (theme: string) => (theme === firstTheme ? [] : [theme])
 
   const planShot = (
-    section: Section,
+    section: Loaded,
     [name, scenario]: [string, Scenario],
     language: string,
     viewport: string,
@@ -81,6 +85,7 @@ const createPlanner = (
       id: [section.name, name, viewport, language, ...suffixOf(theme)].join(
         ".",
       ),
+      ...(section.feature && { feature: section.feature }),
       section: section.name,
       scenario: name,
       language,
@@ -129,9 +134,28 @@ const createPlanner = (
     )
 }
 
+/** The scenario files: those of the front end and of the feature folders, or of `wanted` features alone. */
+const findFiles = (
+  { root, features: { folder = "", names } }: ScreensConfig,
+  wanted: string[] | null,
+): { file: string; feature?: string }[] => [
+  ...(wanted
+    ? []
+    : globSync("screens/scenarios/**/*.ts", { cwd: root })
+        .toSorted()
+        .map((file) => ({ file: join(root, file) }))),
+  ...names
+    .filter((name) => wanted?.includes(name) ?? true)
+    .map((feature) => ({ file: join(folder, feature, "screens.ts"), feature })),
+]
+
 /** Loads the app's scenarios with its specs' helpers, standing in for what only a test run provides. */
-export const loadScenarios = async (config: ScreensConfig) => {
-  const { root } = config
+export const loadScenarios = async (
+  config: ScreensConfig,
+  wanted: string[] | null = null,
+) => {
+  const { root, features } = config
+  const own = [root, ...(features.folder ? [dirname(features.folder)] : [])]
   const standIns: Record<string, string> = {
     ...STAND_INS,
     ...Object.fromEntries(
@@ -160,7 +184,8 @@ export const loadScenarios = async (config: ScreensConfig) => {
         enforce: "pre",
         // Rewritten rather than resolved: Vite leaves packages to Node before it asks a plugin.
         transform: (code, id) =>
-          id.startsWith(root) && !id.includes("/node_modules/")
+          own.some((folder) => id.startsWith(join(folder, "/"))) &&
+          !id.includes("/node_modules/")
             ? code.replace(
                 /\bfrom (["'])([^"'\n]+)\1/g,
                 (match, _quote, name: string) =>
@@ -173,23 +198,22 @@ export const loadScenarios = async (config: ScreensConfig) => {
     ],
   })
   const load = async <T>(file: string) =>
-    (await vite.ssrLoadModule(join(root, file))) as { default?: T }
+    (await vite.ssrLoadModule(file)) as { default?: T }
 
-  const { default: setup } = await load<ScreensSetup>("screens/setup.ts")
+  const { default: setup } = await load<ScreensSetup>(
+    join(root, "screens/setup.ts"),
+  )
   if (!setup) throw new Error("screens/setup.ts has no default export")
-  const files = globSync("screens/scenarios/**/*.ts", { cwd: root }).toSorted()
-  const sections: Section[] = []
+  const sections: Loaded[] = []
   const unreadable: string[] = []
-  for (const file of files) {
+  for (const { file, feature } of findFiles(config, wanted)) {
+    const name = relative(root, file)
     try {
       const { default: section } = await load<Section>(file)
-      if (section) sections.push(section)
-      else
-        unreadable.push(
-          `${relative(root, join(root, file))}: no default export`,
-        )
+      if (section) sections.push({ ...section, feature })
+      else unreadable.push(`${name}: no default export`)
     } catch (error) {
-      unreadable.push(`${file}: ${String(error)}`)
+      unreadable.push(`${name}: ${String(error)}`)
     }
   }
   const translators = new Map<

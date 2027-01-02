@@ -7,6 +7,8 @@ interface Options {
   origin: string
   prefix: string
   contract: Contract | null
+  /** Whether an answer the contract refuses makes the picture unusable. */
+  strict: boolean
 }
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -15,27 +17,12 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 export const mockApi = async (
   page: Page,
   shot: Shot,
-  { origin, prefix, contract }: Options,
+  { origin, prefix, contract, strict }: Options,
 ) => {
   const problems = new Map<string, Problem>()
   const report = (kind: Problem["kind"], detail: string) =>
     problems.set(`${kind} ${detail}`, { kind, detail })
   const traffic = { pending: 0, lastChange: performance.now(), offline: false }
-
-  const checkBody = (
-    method: string,
-    path: string,
-    status: number,
-    body: Buffer,
-  ) => {
-    try {
-      const value: unknown = JSON.parse(body.toString("utf8"))
-      for (const detail of contract?.(method, path, status, value) ?? [])
-        report("wrong-mock", detail)
-    } catch (error) {
-      report("wrong-mock", `${method} ${path}: ${String(error)}`)
-    }
-  }
 
   // Patterns rather than functions: Playwright then sends only these requests to this process.
   await page.route(
@@ -79,8 +66,15 @@ export const mockApi = async (
         headers: Object.fromEntries(response.headers),
         body,
       })
-      if (response.headers.get("content-type")?.includes("application/json"))
-        checkBody(request.method(), path, response.status, body)
+      const mismatches = contract?.({
+        method: request.method(),
+        path,
+        status: response.status,
+        type: response.headers.get("content-type"),
+        body,
+      })
+      for (const detail of mismatches ?? [])
+        report(strict ? "broken-contract" : "wrong-mock", detail)
     } catch (error) {
       // The page closed while a call was on its way.
       if (!page.isClosed()) report("scenario-failed", String(error))

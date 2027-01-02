@@ -1,0 +1,222 @@
+name: Reusable nightly
+run-name: Nightly
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: The machine every job runs on, with Docker.
+        type: string
+        default: ubuntu-latest
+      parts:
+        description: How many machines share the journeys, from 1 to 6. Each one starts the app.
+        type: number
+        default: 1
+      minutes:
+        description: How long the screens, and each part of the journeys, may take.
+        type: number
+        default: 30
+      directory:
+        description: Where the project's package.json is, in its repository.
+        type: string
+        default: .
+      script:
+        description: For a trial of this workflow, the script of package.json that runs `lyro-e2e`. The accept command knows the files of `e2e` alone.
+        type: string
+        default: e2e
+      expected:
+        description: For a trial of this workflow, the results that are right, such as {"journeys":"failed"}.
+        type: string
+        default: "{}"
+    secrets:
+      E2E_ENV:
+        description: The project's own credentials, as the lines of a .env file, for the app and the journeys.
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  SCRIPT: ${{ inputs.script }}
+  RESULTS: ${{ inputs.directory }}/e2e/.results
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  capture:
+    name: Capture the screens
+    # Only a trial runs on a push or a pull request.
+    if: &asked ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) || inputs.expected != '{}' }}
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - &pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: ${{ inputs.directory }}/package.json
+      - &node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ${{ inputs.directory }}/${{ hashFiles(format('{0}/.nvmrc', inputs.directory)) && '.nvmrc' || 'package.json' }}
+          cache: pnpm
+          cache-dependency-path: ${{ inputs.directory }}/pnpm-lock.yaml
+      - &install
+        run: pnpm install --frozen-lockfile
+        working-directory: ${{ inputs.directory }}
+      - name: Capture the screens
+        timeout-minutes: ${{ inputs.minutes }}
+        working-directory: ${{ inputs.directory }}
+        # 1 is a run that found failures, which the report tells.
+        run: pnpm "$SCRIPT" --screens --nightly || [ $? -eq 1 ]
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ inputs.script }}-part-screens
+          # Published: the command takes the values of E2E_ENV out of these texts, and cannot out of a trace.
+          path: &found |
+            ${{ env.RESULTS }}/parts
+            ${{ env.RESULTS }}/logs
+            ${{ env.RESULTS }}/changes
+            ${{ env.RESULTS }}/broken-screens
+            ${{ !secrets.E2E_ENV && format('{0}/journeys/**/trace.zip', env.RESULTS) || '' }}
+          include-hidden-files: true
+          if-no-files-found: error
+          # A run that is tried again has them already.
+          overwrite: true
+          retention-days: 1
+
+  run:
+    name: Run the journeys (${{ matrix.part }}/${{ inputs.parts }})
+    if: *asked
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON('[[], [1], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6]]')[inputs.parts] }}
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - name: Run the journeys
+        timeout-minutes: ${{ inputs.minutes }}
+        working-directory: ${{ inputs.directory }}
+        # Hides the values of E2E_ENV before pnpm starts: it may run scripts of the project first,
+        # such as pree2e, or the install ones when it finds package.json changed.
+        run: |
+          node_modules/.bin/lyro-e2e --mask
+          pnpm "$SCRIPT" --journeys --nightly --part "$PART" || [ $? -eq 1 ]
+        env:
+          E2E_ENV: ${{ secrets.E2E_ENV }}
+          PART: ${{ matrix.part }}/${{ inputs.parts }}
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ inputs.script }}-part-${{ matrix.part }}
+          path: *found
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  report:
+    name: Write the report
+    needs: [capture, run]
+    if: ${{ !cancelled() && needs.capture.result != 'skipped' }}
+    runs-on: ${{ inputs.runner }}
+    outputs:
+      app: ${{ steps.report.outputs.app }}
+      screens: ${{ steps.report.outputs.screens }}
+      journeys: ${{ steps.report.outputs.journeys }}
+      pictures: ${{ steps.report.outputs.pictures }}
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.script }}-part-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/report
+      - id: report
+        name: Put the parts together
+        working-directory: ${{ inputs.directory }}
+        env:
+          REPORT: ${{ runner.temp }}/report
+          PARTS: ${{ inputs.parts }}
+        run: |
+          mkdir -p "$REPORT"
+          pnpm "$SCRIPT" report "$REPORT" --parts "$PARTS"
+          cat "$REPORT/report.md" >> "$GITHUB_STEP_SUMMARY"
+          cat "$REPORT/results.txt" >> "$GITHUB_OUTPUT"
+          # An artifact of a single file takes its name from it.
+          cp "$REPORT/pictures.html" "$RUNNER_TEMP/$SCRIPT-pictures.html"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.script }}-report
+          path: ${{ runner.temp }}/report
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 7
+      - id: page
+        if: ${{ steps.report.outputs.pictures == 'changed' || steps.report.outputs.screens == 'failed' }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/${{ inputs.script }}-pictures.html
+          archive: false
+          overwrite: true
+          retention-days: 7
+      - name: Link the pictures
+        if: ${{ steps.page.outputs.artifact-url }}
+        env:
+          PAGE: ${{ steps.page.outputs.artifact-url }}
+        run: printf '\n[See the pictures, old and new](%s)\n' "$PAGE" >> "$GITHUB_STEP_SUMMARY"
+
+  app:
+    name: App
+    needs: report
+    if: ${{ needs.report.outputs.app != 'skipped' }}
+    permissions: {}
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - &verdict
+        name: Tell the result
+        env:
+          RESULT: ${{ needs.report.outputs[github.job] }}
+          EXPECTED: ${{ fromJSON(inputs.expected)[github.job] || 'passed' }}
+        run: |
+          echo "$RESULT"
+          [ "$RESULT" = "$EXPECTED" ]
+
+  screens:
+    name: Screens
+    needs: report
+    if: ${{ needs.report.outputs.screens != 'skipped' }}
+    permissions: {}
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - *verdict
+
+  journeys:
+    name: Journeys
+    needs: report
+    if: ${{ needs.report.outputs.journeys != 'skipped' }}
+    permissions: {}
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - *verdict
+
+  pictures:
+    name: Pictures
+    needs: report
+    if: ${{ needs.report.outputs.pictures != 'skipped' }}
+    permissions: {}
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - *verdict

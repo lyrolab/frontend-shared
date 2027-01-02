@@ -26,3 +26,4 @@ jobs:
       - run: npm run test:pnpm
       - run: npx playwright install --with-deps chromium
       - run: npm run test:dev-login
+      - run: npm run test:e2e

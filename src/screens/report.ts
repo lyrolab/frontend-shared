@@ -8,6 +8,8 @@ import type { ScreensConfig } from "./config.js"
 import { BROKEN, type Result } from "./types.js"
 
 export type Report = {
+  /** The scenario files that could not load, each with the reason. */
+  unreadable: string[]
   shots: Result[]
   coverage: Coverage | null
   changes: Changes | null

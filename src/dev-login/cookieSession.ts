@@ -1,4 +1,4 @@
-import { send } from "./http.js"
+import { DevLoginError, send } from "./http.js"
 import type { CookieSite, Credentials, Session } from "./types.js"
 
 const MOST_STEPS = 20
@@ -127,18 +127,20 @@ export const openCookieSession = async (
     const form = fillSignInForm(reply.text, url, credentials)
     const { origin: site, pathname } = new URL(url)
     if (!form)
-      throw new Error(
+      throw new DevLoginError(
         `No sign-in form at ${site}${pathname} (${reply.status}), reached from ${start}`,
       )
     if (gavePassword)
-      throw new Error(`The identity server refused ${credentials.username}`)
+      throw new DevLoginError(
+        `The identity server refused ${credentials.username}`,
+      )
     const receiver = new URL(form.url).origin
     if (receiver !== origin && receiver !== new URL(authority).origin)
-      throw new Error(
+      throw new DevLoginError(
         `The sign-in form at ${site} belongs to ${receiver}, not to ${authority}`,
       )
     gavePassword = form.hasPassword
     step = { url: form.url, fields: form.fields }
   }
-  throw new Error(`The sign-in that starts at ${start} gives no cookie`)
+  throw new DevLoginError(`The sign-in that starts at ${start} gives no cookie`)
 }

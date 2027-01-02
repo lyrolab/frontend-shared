@@ -4,3 +4,4 @@ dist/
 *.tgz
 .DS_Store
 .screens
+test/.e2e-*

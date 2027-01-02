@@ -179,6 +179,11 @@ The **only** place React Query and the API client are touched.
 
 ### 7.2 End-to-end (E2E)
 
+- **One folder per feature**, `e2e/features/<feature>/`: a `README.md` (how to reach it, its traps,
+  what is fake, the real check), `screens.ts`, `journeys.spec.ts` and `pictures/`. `pnpm e2e
+  <feature>` runs them on the app `worker up --fakes` starts, and the shared nightly runs them all.
+  See "Feature folders" in the README. The rules below on the stack, the configuration and
+  screenshots are for projects without these folders.
 - **Playwright Test**, configured with `defineConfig(lyrolabPlaywright, { ... })` from
   `@lyrolab/frontend-shared/playwright`. App-specific settings only (base URL, test paths, worker
   cap, `stylePath`); the shared defaults stay shared.
@@ -292,5 +297,7 @@ The **only** place React Query and the API client are touched.
 - [ ] Protected routes opt in with `requireAuth`; anonymous routes still render without a session.
 - [ ] Auth tokens are never logged and use only memory or `sessionStorage`.
 - [ ] Test colocated, role-based, MSW-backed; passes in CI.
+- [ ] A changed feature has its screens and journeys in `e2e/features/<feature>/`, and `pnpm e2e
+      <feature>` passes.
 - [ ] New E2E flow is nominal, uses its own worker account or read-only seed, and ends with one
       masked screenshot.

@@ -1,0 +1,7 @@
+# As projects have it: packages are then outside what the Playwright image is given.
+virtualStoreType: global
+# Released from the same place as this package, often on the same day.
+minimumReleaseAgeExclude:
+  - "@lyrolab/*"
+allowBuilds:
+  msw: false

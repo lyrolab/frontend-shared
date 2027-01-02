@@ -1,0 +1,65 @@
+name: Nightly trial
+
+# Runs the nightly of the example app in each state a project's own can be in.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/*nightly*
+      - package*.json
+      - src/**
+      - test/e2e-app/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nightly:
+    name: ${{ matrix.script }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - script: e2e
+            expected: '{"app":"passed"}'
+            env: &account |
+              # The account of the example, which no project shares.
+              NOTES_PASSWORD='notes-pa55word "of/the" example'
+          - script: e2e-account-refused
+            expected: '{"journeys":"failed"}'
+            env: *account
+          - { script: e2e-screens-off, expected: '{"screens":"skipped"}' }
+          - { script: e2e-picture-changed, expected: '{"pictures":"changed"}' }
+          - { script: e2e-picture-new, expected: '{"pictures":"changed"}' }
+          - {
+              script: e2e-journey-failed,
+              expected: '{"journeys":"failed"}',
+              parts: 2,
+            }
+          - { script: e2e-app-down, expected: '{"app":"failed"}' }
+    uses: ./.github/workflows/reusable-nightly.yml
+    with:
+      directory: test/e2e-app
+      script: ${{ matrix.script }}
+      parts: ${{ matrix.parts || 1 }}
+      minutes: 5
+      expected: ${{ matrix.expected }}
+    secrets:
+      E2E_ENV: ${{ matrix.env }}
+
+  reports:
+    name: Check the reports
+    needs: nightly
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: reports
+      - run: node test/nightly-reports.js reports

@@ -1,6 +1,32 @@
+import { DevLoginError } from "./http.js"
+
+/** Playwright's word for an answer `failOnStatusCode` refuses. */
+const REFUSED_BY_PLAYWRIGHT = /^\w+\.\w+: (\d{3}) /
+
+const statusIn = (error: object): number | undefined => {
+  const { status, statusCode, response, message } = error as {
+    status?: unknown
+    statusCode?: unknown
+    response?: { status?: unknown }
+    message?: unknown
+  }
+  const told = REFUSED_BY_PLAYWRIGHT.exec(String(message))?.[1]
+  return [status, statusCode, response?.status, told && Number(told)].find(
+    (code): code is number => Number.isInteger(code),
+  )
+}
+
+/** Any other text can quote what the function sent or received, and a token with it. */
+const describeSafely = (error: unknown) => {
+  if (error instanceof DevLoginError) return error.safeMessage
+  const given = Object(error) as object
+  const status = statusIn(given)
+  return `${given.constructor?.name ?? "Error"}${status ? ` (HTTP ${status})` : ""}`
+}
+
 /**
- * Runs a function of `e2e/session.ts`. What it throws can quote the headers it sent, and a token
- * with them, so its text goes no further: the error is the `cause` of one that is safe to show.
+ * Runs a function of `e2e/session.ts`. Of what it throws, only what is safe to show goes on: not
+ * even a `cause`, which whoever logs the error would write too.
  */
 export const runHook = async <Result>(
   what: string,
@@ -8,10 +34,7 @@ export const runHook = async <Result>(
 ): Promise<Awaited<Result>> => {
   try {
     return await hook()
-  } catch (cause) {
-    throw new Error(
-      `${what} failed. Its error is not shown, as it can hold a token: catch it in e2e/session.ts to read it.`,
-      { cause },
-    )
+  } catch (error) {
+    throw new DevLoginError(`${what} failed: ${describeSafely(error)}`)
   }
 }

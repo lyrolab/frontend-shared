@@ -1,4 +1,4 @@
-import { readJson, send } from "./http.js"
+import { DevLoginError, readJson, send } from "./http.js"
 import type { Credentials, OidcSite, Session } from "./types.js"
 
 interface TokenAnswer {
@@ -38,7 +38,7 @@ const findTokenEndpoint = async (authority: string) => {
   const { text } = await send(address)
   const found = readJson(text) as { token_endpoint?: string } | undefined
   if (!found?.token_endpoint)
-    throw new Error(`No identity server at ${authority}`)
+    throw new DevLoginError(`No identity server at ${authority}`)
   return found.token_endpoint
 }
 
@@ -66,8 +66,9 @@ export const openOidcSession = async (
   })
   const tokens = (readJson(text) ?? {}) as TokenAnswer
   if (!tokens.access_token)
-    throw new Error(
-      `The identity server refused ${username} for the client ${clientId}: ${tokens.error_description ?? tokens.error ?? status}`,
+    throw new DevLoginError(
+      `The identity server refused ${username} for the client ${clientId} (${status})`,
+      tokens.error_description ?? tokens.error,
     )
   return {
     storage: {

@@ -13,6 +13,7 @@ import {
   type IdentityServer,
 } from "../../test/dev-login-app/identityServer.js"
 import { runHook } from "./hook.js"
+import { DevLoginError } from "./http.js"
 import { isLocalKeycloak } from "./keycloak.js"
 import { newMember } from "./playwright.js"
 
@@ -449,7 +450,7 @@ describe("an error of the project", () => {
       }
     }`
 
-  it("is told without its text, in the log and in the answer, as it quotes a token", async () => {
+  it("is told by its kind and its HTTP status, in the log and in the answer, without the token it quotes", async () => {
     const written: string[] = []
     const spies = [process.stdout, process.stderr].map((stream) =>
       vi.spyOn(stream, "write").mockImplementation((text) => {
@@ -469,7 +470,7 @@ describe("an error of the project", () => {
         answers.push(text)
         expect(status).toBe(500)
         expect(text).toContain(what)
-        expect(text).toContain("failed. Its error is not shown")
+        expect(text).toMatch(/failed: \w+ \(HTTP 404\)/)
       }
       failWith("prepare")
       await expectFailure(dev.signIn("member"), "`prepare` of member")
@@ -506,10 +507,36 @@ describe("an error of the project", () => {
     expect(told).not.toMatch(/Bearer|no-such-page/)
   })
 
-  it("is kept whole for the code that runs it", async () => {
-    const cause = new Error("No such page")
-    const failing = runHook("`prepare` of member", () => Promise.reject(cause))
-    await expect(failing).rejects.toMatchObject({ cause })
+  it("is told in the words of this package alone", async () => {
+    class Refused extends Error {
+      status = 403
+    }
+    for (const [error, shown] of [
+      [new Error("session=x1 is over"), "Error"],
+      [new Refused("x-api-key: k-1 is unknown"), "Refused (HTTP 403)"],
+      [
+        Object.assign(new TypeError(), { statusCode: 502 }),
+        "TypeError (HTTP 502)",
+      ],
+      [{ response: { status: 401 }, token: "t-1" }, "Object (HTTP 401)"],
+      ["the words of a server", "String"],
+      [undefined, "Object"],
+      [
+        new DevLoginError(
+          "The identity server refused member (400)",
+          "pin 1234",
+        ),
+        "The identity server refused member (400)",
+      ],
+    ] as const) {
+      const failure = await runHook("`prepare` of member", () =>
+        Promise.reject(error),
+      ).catch((caught: unknown) => caught)
+      expect(String(failure)).toBe(
+        `Error: \`prepare\` of member failed: ${shown}`,
+      )
+      expect(failure).not.toHaveProperty("cause")
+    }
   })
 })
 

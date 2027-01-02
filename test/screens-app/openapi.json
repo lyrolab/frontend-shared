@@ -16,6 +16,9 @@
           }
         }
       }
+    },
+    "/photos/{photo}": {
+      "get": { "responses": { "200": { "content": { "image/*": {} } } } }
     }
   },
   "components": {
